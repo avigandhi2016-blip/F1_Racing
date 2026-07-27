@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apex Grand Prix - playthrough test</title>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    #report {
+      position: fixed; right: 0; top: 0; width: 430px; max-height: 100%;
+      overflow: auto; z-index: 100; background: rgba(0,0,0,0.85); color: #eef2f6;
+      font-family: Consolas, monospace; font-size: 12px; padding: 10px;
+      white-space: pre-wrap; line-height: 1.5;
+    }
+    .pass { color: #7cf07c; } .fail { color: #ff6b6b; }
+  </style>
+</head>
+<body>
+  <!-- Same shell as index.html, so main.js finds everything it expects. -->
+  <canvas id="scene"></canvas>
+  <canvas id="hud"></canvas>
+  <div id="ui"></div>
+  <div id="corner-help">M mutes the sound</div>
+  <div id="report">starting…</div>
+  <script type="module" src="playthrough.js"></script>
+</body>
+</html>

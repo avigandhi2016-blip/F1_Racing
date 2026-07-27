@@ -1,0 +1,22 @@
+# Installed packages. Not needed to play or to develop: the one library the game
+# uses (three.js) is committed under vendor/, so the game runs straight from a
+# clone with no install step.
+node_modules/
+
+# Logs and OS clutter
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor settings
+.vscode/
+.idea/
+
+# Machine-local Claude Code permissions
+.claude/settings.local.json
+
+# Screenshots and scratch output from the test tools
+*.png
+!docs/**/*.png

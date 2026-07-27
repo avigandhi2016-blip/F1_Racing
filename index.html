@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Apex Grand Prix</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- 3D view -->
+  <canvas id="scene"></canvas>
+  <!-- HUD is drawn to its own 2D canvas laid over the top -->
+  <canvas id="hud"></canvas>
+  <!-- Menus and results are plain DOM -->
+  <div id="ui"></div>
+
+  <div id="corner-help">M mutes the sound</div>
+
+  <noscript>
+    <div class="noscript">This game needs JavaScript enabled.</div>
+  </noscript>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

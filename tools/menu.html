@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apex Grand Prix - menu check</title>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <canvas id="hud"></canvas>
+  <div id="ui"></div>
+  <script type="module">
+    // Renders one menu screen on its own, for checking layout.
+    //   ?screen=driver | title | track
+    import * as Screens from '../src/ui/screens.js';
+    const which = new URLSearchParams(location.search).get('screen') || 'driver';
+    if (which === 'title') Screens.showTitle();
+    else if (which === 'track') Screens.showTrackSelect();
+    else Screens.showDriverSelect(0, [], 1);
+  </script>
+</body>
+</html>

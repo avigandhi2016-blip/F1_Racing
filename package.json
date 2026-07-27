@@ -1,0 +1,17 @@
+{
+  "name": "apex-grand-prix",
+  "version": "0.1.0",
+  "description": "Apex Grand Prix - realistic browser F1 racing game",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.cjs",
+    "check": "node tools/checkTracks.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "three": "^0.180.0"
+  }
+}

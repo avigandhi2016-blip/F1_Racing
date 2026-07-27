@@ -1,0 +1,460 @@
+/**
+ * HUD (Product Spec section 8).
+ *
+ * Drawn to a single 2D canvas laid over the 3D view. Everything is drawn per
+ * viewport rectangle and scaled by viewport height, so the same code serves full
+ * screen and both halves of a split screen, and it stays up during replays.
+ */
+import { VIEW_LABELS } from '../render/cameras.js';
+import { teamName } from '../data/teams.js';
+
+const FONT = '"Segoe UI", Roboto, system-ui, sans-serif';
+
+export function formatTime(t, showMinutes = true) {
+  if (t === null || t === undefined || !isFinite(t)) return '--.---';
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  if (!showMinutes && m === 0) return s.toFixed(3);
+  return `${m}:${s.toFixed(3).padStart(6, '0')}`;
+}
+
+export function formatGap(g) {
+  if (g === null || g === undefined) return '';
+  return (g < 0 ? '-' : '+') + Math.abs(g).toFixed(1);
+}
+
+export class Hud {
+  constructor(track) {
+    this.track = track;
+    this.buildMinimap();
+    this.topSpeedFlash = 0;
+    this.topSpeedValue = 0;
+    this.messages = [];
+  }
+
+  /**
+   * Normalised track outline, computed once, for the mini-map.
+   *
+   * World +X is mirrored onto the map, because +X renders on the LEFT of the 3D
+   * view; without the flip the map is a mirror image of the circuit you can see
+   * out of the windscreen, and turns appear to go the wrong way on it.
+   */
+  buildMinimap() {
+    const b = this.track.bounds;
+    const w = b.maxX - b.minX, h = b.maxZ - b.minZ;
+    const span = Math.max(w, h);
+    const scale = 1 / span;
+    this.mapProject = (x, z) => ({
+      x: (b.maxX - x - (w - span) / 2) * scale,
+      y: (z - b.minZ - (h - span) / 2) * scale,
+    });
+    this.mapPoints = [];
+    const step = Math.max(1, Math.floor(this.track.samples.length / 260));
+    for (let i = 0; i < this.track.samples.length; i += step) {
+      const s = this.track.samples[i];
+      this.mapPoints.push(this.mapProject(s.x, s.z));
+    }
+  }
+
+  /** Called when a player sets a new top speed, to flash the number (spec 8). */
+  flashTopSpeed(kmh) {
+    this.topSpeedValue = kmh;
+    this.topSpeedFlash = 2.2;
+  }
+
+  addMessage(text, seconds = 2.6) {
+    this.messages.push({ text, t: seconds });
+  }
+
+  update(dt) {
+    this.topSpeedFlash = Math.max(0, this.topSpeedFlash - dt);
+    this.messages = this.messages.filter((m) => (m.t -= dt) > 0);
+  }
+
+  /**
+   * @param ctx    2D context of the overlay canvas
+   * @param rect   { x, y, w, h } viewport in css pixels
+   * @param state  { car, race, cameraView, isReplay, splitScreen, label }
+   */
+  draw(ctx, rect, state) {
+    const { car, race } = state;
+    // One scale factor drives every size, so the HUD shrinks cleanly for split-screen.
+    // Deliberately compressed rather than linear: a half-size split-screen pane gets a
+    // HUD about three quarters the size, not half, or the text becomes too small to
+    // read (spec section 8: must scale for split-screen).
+    //
+    // Width counts as well as height. A side-by-side split halves the width while
+    // leaving the height alone, and sizing on height only would let the speedometer
+    // and the leaderboard overrun the edges of a narrow pane.
+    const basis = Math.min(rect.h, rect.w * 0.62);
+    const u = Math.max(0.58, Math.min(1.15, 0.5 + 0.5 * (basis / 1000)));
+    const s = (v) => v * u;
+
+    ctx.save();
+    ctx.translate(rect.x, rect.y);
+    ctx.beginPath();
+    ctx.rect(0, 0, rect.w, rect.h);
+    ctx.clip();
+    ctx.textBaseline = 'middle';
+
+    this.drawSpeedo(ctx, rect, s, car);
+    this.drawLapAndPosition(ctx, rect, s, car, race);
+    this.drawLeaderboard(ctx, rect, s, car, race);
+    this.drawMinimap(ctx, rect, s, car, race);
+    this.drawNearby(ctx, rect, s, car, race);
+    this.drawTopSpeed(ctx, rect, s);
+    this.drawMessages(ctx, rect, s);
+    this.drawCornerLabels(ctx, rect, s, state);
+
+    ctx.restore();
+  }
+
+  /* ------------------------------ speedo ---------------------------- */
+
+  drawSpeedo(ctx, rect, s, car) {
+    const v = car.vehicle;
+    const cx = rect.w - s(150);
+    const cy = rect.h - s(120);
+    const r = s(100);
+
+    const start = Math.PI * 0.75;
+    const end = Math.PI * 2.35;
+    const frac = Math.min(1, v.speedKmh / 340);
+
+    // Dial background.
+    ctx.lineWidth = s(14);
+    ctx.strokeStyle = 'rgba(8,10,14,0.55)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, start, end);
+    ctx.stroke();
+
+    // Filled arc, turning red near the top of the range.
+    const grad = ctx.createLinearGradient(cx - r, cy, cx + r, cy);
+    grad.addColorStop(0, '#4fd2ff');
+    grad.addColorStop(0.62, '#7cf07c');
+    grad.addColorStop(1, '#ff4d4d');
+    ctx.strokeStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, start, start + (end - start) * frac);
+    ctx.stroke();
+
+    // Rev bar just inside the dial.
+    const rev = Math.min(1, v.rpm / 15200);
+    ctx.lineWidth = s(5);
+    ctx.strokeStyle = rev > 0.92 ? '#ff3b3b' : 'rgba(255,255,255,0.75)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - s(14), start, start + (end - start) * rev);
+    ctx.stroke();
+
+    // Numbers.
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${s(58)}px ${FONT}`;
+    ctx.fillText(String(Math.round(v.speedKmh)), cx, cy - s(4));
+    ctx.font = `600 ${s(19)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText('km/h', cx, cy + s(32));
+
+    // Gear.
+    ctx.font = `700 ${s(34)}px ${FONT}`;
+    ctx.fillStyle = '#ffe27a';
+    const gearText = v.reversing ? 'R' : (v.speedKmh < 1 && v.throttle < 0.05 ? 'N' : String(v.gear));
+    ctx.fillText(gearText, cx, cy + s(70));
+
+    // Slipstream marker: the one legitimate "you are gaining" cue.
+    if (v.drafting) {
+      ctx.font = `700 ${s(16)}px ${FONT}`;
+      ctx.fillStyle = '#7cf0ff';
+      ctx.fillText('SLIPSTREAM', cx, cy - s(66));
+    }
+  }
+
+  /* -------------------------- lap / position ------------------------ */
+
+  /**
+   * Bottom-left block: position, lap, lap times. Laid out as a stack of rows with
+   * explicit heights measured from the bottom of the viewport, so nothing collides
+   * with the name plate beneath it however small the split-screen pane gets.
+   */
+  drawLapAndPosition(ctx, rect, s, car, race) {
+    const x = s(26);
+    // Rows are stacked upward from just above the driver name plate.
+    const bottom = rect.h - s(56);
+    const bestRowY = bottom - s(6);
+    const lapTimeY = bestRowY - s(26);
+    const lapRowY = lapTimeY - s(32);
+    const posRowY = lapRowY - s(50);
+    const posLabelY = posRowY - s(38);
+
+    ctx.textAlign = 'left';
+
+    // POSITION label and the big number.
+    ctx.font = `600 ${s(15)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText('POSITION', x, posLabelY);
+
+    ctx.font = `800 ${s(62)}px ${FONT}`;
+    ctx.fillStyle = '#ffffff';
+    const posText = String(car.position);
+    ctx.fillText(posText, x, posRowY);
+    const posW = ctx.measureText(posText).width;
+    ctx.font = `700 ${s(20)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText(`/ ${race.cars.length}`, x + posW + s(8), posRowY + s(14));
+
+    // Lap counter on its own row.
+    const shownLap = Math.min(race.laps, car.started ? car.lapsCompleted + 1 : 1);
+    ctx.font = `600 ${s(15)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText('LAP', x, lapRowY);
+    const lapLabelW = ctx.measureText('LAP').width;
+    ctx.font = `800 ${s(30)}px ${FONT}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`${shownLap}`, x + lapLabelW + s(10), lapRowY);
+    const lapNumW = ctx.measureText(`${shownLap}`).width;
+    ctx.font = `700 ${s(17)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText(`/ ${race.laps}`, x + lapLabelW + lapNumW + s(16), lapRowY + s(5));
+
+    // Running lap time, and the best so far.
+    const t = race.phase === 'countdown' ? 0 : race.time - car.lapStart;
+    ctx.font = `600 ${s(23)}px ${FONT}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(formatTime(car.started ? t : 0), x, lapTimeY);
+    if (car.bestLap) {
+      ctx.font = `600 ${s(15)}px ${FONT}`;
+      ctx.fillStyle = '#8ef08e';
+      ctx.fillText(`BEST ${formatTime(car.bestLap)}`, x, bestRowY);
+    }
+  }
+
+  /* -------------------------- leaderboard --------------------------- */
+
+  drawLeaderboard(ctx, rect, s, car, race) {
+    const rows = [];
+    const order = race.order;
+    const myIndex = order.indexOf(car);
+    // Show the top few, plus the player's own neighbourhood if they are further back.
+    const show = new Set([0, 1, 2]);
+    for (let d = -1; d <= 1; d++) {
+      const i = myIndex + d;
+      if (i >= 0 && i < order.length) show.add(i);
+    }
+    const indices = [...show].sort((a, b) => a - b);
+
+    const x = s(24);
+    let y = s(30);
+    const rowH = s(30);
+    const w = s(268);
+
+    ctx.font = `600 ${s(15)}px ${FONT}`;
+    ctx.textAlign = 'left';
+
+    let prev = -2;
+    for (const i of indices) {
+      const entry = order[i];
+      if (!entry) continue;
+      if (prev >= 0 && i > prev + 1) {
+        // Gap in the list.
+        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+        ctx.fillText('•  •  •', x + s(14), y + rowH * 0.5);
+        y += rowH * 0.7;
+      }
+      prev = i;
+
+      const isMe = entry === car;
+      ctx.fillStyle = isMe ? 'rgba(255,255,255,0.20)' : 'rgba(8,10,14,0.48)';
+      ctx.fillRect(x, y, w, rowH - s(3));
+
+      // Team colour flash.
+      ctx.fillStyle = entry.team.primary;
+      ctx.fillRect(x, y, s(5), rowH - s(3));
+
+      ctx.fillStyle = isMe ? '#ffffff' : 'rgba(255,255,255,0.85)';
+      ctx.font = `700 ${s(15)}px ${FONT}`;
+      ctx.fillText(String(i + 1).padStart(2), x + s(14), y + rowH * 0.45);
+      ctx.fillText(entry.driver.code, x + s(44), y + rowH * 0.45);
+
+      // Gap to the leader, or interval to the car ahead for the player.
+      let gapText = '';
+      if (i > 0) {
+        const target = order[0];
+        const laps = target.lapsCompleted - entry.lapsCompleted;
+        if (laps >= 1) gapText = `+${laps}L`;
+        else {
+          const metres = Math.abs(target.progress - entry.progress);
+          gapText = `+${(metres / Math.max(28, entry.vehicle.speed)).toFixed(1)}`;
+        }
+      } else {
+        gapText = 'LEADER';
+      }
+      ctx.font = `600 ${s(14)}px ${FONT}`;
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.textAlign = 'right';
+      ctx.fillText(gapText, x + w - s(10), y + rowH * 0.45);
+      ctx.textAlign = 'left';
+
+      y += rowH;
+    }
+  }
+
+  /* ---------------------------- mini-map ---------------------------- */
+
+  drawMinimap(ctx, rect, s, car, race) {
+    const size = s(190);
+    const x = rect.w - size - s(28);
+    const y = s(28);
+    const pad = s(16);
+
+    ctx.fillStyle = 'rgba(8,10,14,0.45)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, size, size, s(10));
+    ctx.fill();
+
+    const inner = size - pad * 2;
+    const px = (p) => x + pad + p.x * inner;
+    const py = (p) => y + pad + p.y * inner;
+
+    // Track outline.
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = s(4);
+    ctx.beginPath();
+    this.mapPoints.forEach((p, i) => {
+      if (i === 0) ctx.moveTo(px(p), py(p));
+      else ctx.lineTo(px(p), py(p));
+    });
+    ctx.closePath();
+    ctx.stroke();
+
+    // Highlight the section the player is in.
+    const total = this.track.length;
+    const sectionCount = 6;
+    const mySection = Math.floor((car.loc.s / total) * sectionCount) % sectionCount;
+    ctx.strokeStyle = '#ffd34d';
+    ctx.lineWidth = s(5);
+    ctx.beginPath();
+    const from = Math.floor((mySection / sectionCount) * this.mapPoints.length);
+    const to = Math.floor(((mySection + 1) / sectionCount) * this.mapPoints.length);
+    for (let i = from; i <= to; i++) {
+      const p = this.mapPoints[i % this.mapPoints.length];
+      if (i === from) ctx.moveTo(px(p), py(p));
+      else ctx.lineTo(px(p), py(p));
+    }
+    ctx.stroke();
+
+    // Every car as a dot; the player's is larger and outlined.
+    for (const other of race.cars) {
+      const p = this.mapProject(other.vehicle.x, other.vehicle.z);
+      const isMe = other === car;
+      ctx.beginPath();
+      ctx.arc(px(p), py(p), isMe ? s(6) : s(4), 0, 7);
+      ctx.fillStyle = other.team.primary;
+      ctx.fill();
+      if (isMe || other.isPlayer) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = s(2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.font = `600 ${s(13)}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(`SECTION ${mySection + 1}/${sectionCount}`, x + size / 2, y + size - s(7));
+  }
+
+  /* ------------------------- nearby cars ---------------------------- */
+
+  /** Warns about a car alongside, which the mirrors would otherwise have to do. */
+  drawNearby(ctx, rect, s, car, race) {
+    const v = car.vehicle;
+    const sinY = Math.sin(v.yaw), cosY = Math.cos(v.yaw);
+
+    for (const other of race.cars) {
+      if (other === car) continue;
+      const dx = other.vehicle.x - v.x, dz = other.vehicle.z - v.z;
+      if (dx * dx + dz * dz > 400) continue;             // within 20 m
+      // Into the player's own frame. +lx is along world +X, which renders on the
+      // LEFT of the screen, so the marker side is flipped to match what is seen.
+      const lx = dx * cosY - dz * sinY;
+      const lz = dx * sinY + dz * cosY;
+      if (Math.abs(lx) < 1.2 && Math.abs(lz) > 7) continue;
+
+      const side = lx > 0 ? -1 : 1;
+      const closeness = 1 - Math.min(1, Math.hypot(lx, lz) / 20);
+      const cx = side > 0 ? rect.w - s(40) : s(40);
+      const cy = rect.h * 0.5 + Math.max(-1, Math.min(1, -lz / 18)) * rect.h * 0.22;
+
+      ctx.globalAlpha = 0.35 + closeness * 0.6;
+      ctx.fillStyle = Math.abs(lz) < 5.5 ? '#ff5a4d' : other.team.primary;
+      ctx.beginPath();
+      ctx.moveTo(cx + side * s(16), cy);
+      ctx.lineTo(cx - side * s(10), cy - s(18));
+      ctx.lineTo(cx - side * s(10), cy + s(18));
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /* --------------------------- top speed ---------------------------- */
+
+  drawTopSpeed(ctx, rect, s) {
+    if (this.topSpeedFlash <= 0) return;
+    const a = Math.min(1, this.topSpeedFlash / 0.5);
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    const cx = rect.w * 0.5;
+    const cy = rect.h * 0.22;
+
+    ctx.font = `600 ${s(20)}px ${FONT}`;
+    ctx.fillStyle = '#ffd34d';
+    ctx.fillText('TOP SPEED', cx, cy - s(30));
+    ctx.font = `800 ${s(66)}px ${FONT}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`${Math.round(this.topSpeedValue)}`, cx, cy + s(16));
+    ctx.font = `700 ${s(22)}px ${FONT}`;
+    ctx.fillStyle = '#ffd34d';
+    ctx.fillText('km/h', cx, cy + s(52));
+    ctx.globalAlpha = 1;
+  }
+
+  drawMessages(ctx, rect, s) {
+    ctx.textAlign = 'center';
+    let y = rect.h * 0.36;
+    for (const m of this.messages) {
+      ctx.globalAlpha = Math.min(1, m.t / 0.4);
+      ctx.font = `700 ${s(26)}px ${FONT}`;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+      ctx.lineWidth = s(5);
+      ctx.strokeText(m.text, rect.w * 0.5, y);
+      ctx.fillText(m.text, rect.w * 0.5, y);
+      y += s(34);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Driver name plate and the current camera view. */
+  drawCornerLabels(ctx, rect, s, state) {
+    const { car } = state;
+    const x = s(24);
+    const y = rect.h - s(28);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = car.team.primary;
+    ctx.fillRect(x, y - s(13), s(4), s(26));
+    ctx.font = `700 ${s(17)}px ${FONT}`;
+    ctx.fillStyle = '#ffffff';
+    const name = `${car.driver.code}  ${state.label || ''}`.trim();
+    ctx.fillText(name, x + s(12), y);
+    ctx.font = `600 ${s(13)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText(teamName(car.team), x + s(12), y + s(18));
+
+    ctx.textAlign = 'right';
+    ctx.font = `600 ${s(14)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText(VIEW_LABELS[state.cameraView] || '', rect.w - s(24), y + s(16));
+  }
+}

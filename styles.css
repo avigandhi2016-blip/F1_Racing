@@ -1,0 +1,396 @@
+/* Apex Grand Prix - menus, results and page shell.
+   The HUD is drawn on canvas, so nothing here affects the in-race display. */
+
+:root {
+  --bg: #0a0d12;
+  --panel: rgba(14, 18, 25, 0.86);
+  --panel-2: rgba(22, 28, 38, 0.9);
+  --line: rgba(255, 255, 255, 0.12);
+  --text: #eef2f6;
+  --muted: rgba(238, 242, 246, 0.62);
+  --accent: #ffd34d;
+  --font: "Segoe UI", Roboto, "Helvetica Neue", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+#scene, #hud {
+  position: fixed;
+  inset: 0;
+  display: block;
+}
+#hud { pointer-events: none; }
+
+#corner-help {
+  position: fixed;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.noscript {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+}
+
+/* ----------------------------- shell ------------------------------ */
+
+#ui {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background:
+    radial-gradient(1200px 700px at 50% -10%, rgba(70, 110, 160, 0.30), transparent 70%),
+    linear-gradient(180deg, #0b1017 0%, #070a0e 100%);
+}
+#ui.hidden { display: none; }
+
+.screen {
+  min-height: 100%;
+  padding: clamp(20px, 3.5vh, 46px) clamp(18px, 4vw, 64px) 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(16px, 2.4vh, 30px);
+}
+
+.screen-header { text-align: center; }
+.screen-header h1 {
+  margin: 0;
+  font-size: clamp(26px, 4.4vh, 46px);
+  font-weight: 800;
+  letter-spacing: 0.5px;
+}
+.subtitle {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: clamp(13px, 1.7vh, 16px);
+}
+
+.hint {
+  margin-top: auto;
+  padding-top: 12px;
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 13px;
+  letter-spacing: 0.4px;
+}
+
+/* ----------------------------- cards ------------------------------ */
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px 20px;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  cursor: pointer;
+}
+.card.focused {
+  border-color: var(--accent);
+  background: var(--panel-2);
+  transform: translateY(-3px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 211, 77, 0.5) inset;
+}
+.card-title { font-size: 20px; font-weight: 700; }
+.card-desc { margin-top: 6px; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.card-keys {
+  margin-top: 10px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  letter-spacing: 0.3px;
+}
+
+/* ----------------------------- title ------------------------------ */
+
+.title-screen { justify-content: center; }
+
+.brand { text-align: center; line-height: 0.9; }
+.brand-mark {
+  font-size: clamp(52px, 12vh, 128px);
+  font-weight: 900;
+  letter-spacing: 6px;
+  background: linear-gradient(180deg, #ffffff 20%, #7fa6c8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.brand-sub {
+  font-size: clamp(16px, 2.8vh, 30px);
+  font-weight: 700;
+  letter-spacing: 12px;
+  color: var(--accent);
+  margin-top: 6px;
+}
+.tagline { color: var(--muted); font-size: clamp(13px, 1.8vh, 16px); margin: 0; }
+
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 320px));
+  gap: 18px;
+}
+
+/* --------------------- in-screen settings -------------------------- */
+
+.setting-block {
+  width: 100%;
+  max-width: 1100px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 16px 14px;
+}
+.setting-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.setting-title { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
+.setting-note { color: var(--muted); font-size: 12px; }
+
+.setting-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+.setting-option {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.setting-option.focused {
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+/* The one actually in use, whether or not it currently has the keyboard focus. */
+.setting-option.chosen {
+  background: rgba(255, 211, 77, 0.16);
+  border-color: rgba(255, 211, 77, 0.65);
+}
+.setting-option.chosen .setting-option-name::before {
+  content: '✓ ';
+  color: var(--accent);
+}
+.setting-option-name { font-weight: 700; font-size: 14px; }
+.setting-option-blurb { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+
+/* ------------------------ team / driver ---------------------------- */
+
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
+  width: 100%;
+  max-width: 1500px;
+}
+
+.team-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--team, #888);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.team-card .badge {
+  width: 34px; height: 34px;
+  border-radius: 7px;
+  vertical-align: middle;
+}
+.team-name {
+  display: inline-block;
+  margin-left: 10px;
+  font-weight: 700;
+  font-size: 16px;
+  vertical-align: middle;
+  letter-spacing: 0.3px;
+}
+
+.driver-row { display: grid; gap: 8px; margin-top: 10px; }
+
+.driver-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 10px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.driver-card.focused {
+  border-color: var(--accent);
+  background: rgba(255, 211, 77, 0.10);
+  transform: translateX(3px);
+}
+.driver-card.taken { opacity: 0.35; cursor: not-allowed; }
+.taken-flag {
+  position: absolute;
+  right: 10px; top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #ff6b6b;
+}
+.portrait { width: 52px; height: 52px; border-radius: 7px; display: block; }
+.driver-name { font-weight: 700; font-size: 14px; }
+.driver-num { font-size: 11px; color: var(--muted); }
+
+.stat-bars { margin-top: 5px; display: grid; gap: 3px; }
+.stat-row { display: grid; grid-template-columns: 82px 1fr; align-items: center; gap: 7px; }
+.stat-label { font-size: 10px; color: var(--muted); letter-spacing: 0.4px; }
+.stat-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.stat-fill { display: block; height: 100%; background: var(--team, var(--accent)); }
+
+/* ----------------------------- tracks ------------------------------ */
+
+.track-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 330px));
+  gap: 16px;
+  justify-content: center;
+  width: 100%;
+  max-width: 1200px;
+}
+.track-card { display: flex; flex-direction: column; }
+.track-top { display: flex; align-items: center; gap: 12px; }
+.track-index {
+  width: 34px; height: 34px;
+  display: grid; place-items: center;
+  border-radius: 8px;
+  background: rgba(255, 211, 77, 0.16);
+  color: var(--accent);
+  font-weight: 800;
+}
+.track-country { font-size: 12px; color: var(--muted); letter-spacing: 1px; text-transform: uppercase; }
+.track-thumb {
+  width: 100%;
+  height: auto;
+  margin: 12px 0 4px;
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 8px;
+}
+.difficulty { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.diff-label { font-size: 11px; color: var(--muted); letter-spacing: 0.5px; }
+.pips { display: inline-flex; gap: 3px; }
+.pip {
+  width: 12px; height: 5px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.pip.on { background: var(--accent); }
+
+.coming-soon {
+  grid-column: 1 / -1;
+  padding: 14px 18px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* ---------------------------- results ------------------------------ */
+
+.results-screen { justify-content: flex-start; }
+
+.results-table {
+  width: 100%;
+  max-width: 1250px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.results-row {
+  display: grid;
+  grid-template-columns: 56px minmax(190px, 1.4fr) 1fr 108px 108px 104px 104px 88px 72px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-left: 4px solid var(--team, transparent);
+  font-size: 14px;
+}
+.results-row.head {
+  border-top: none;
+  border-left-color: transparent;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 10px 14px;
+}
+.results-row.player { background: rgba(255, 211, 77, 0.10); }
+
+.c-pos { font-weight: 800; font-size: 18px; }
+.c-driver { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.row-portrait { width: 34px; height: 34px; border-radius: 6px; flex: none; }
+.row-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-sub { font-size: 10px; color: var(--muted); letter-spacing: 0.6px; }
+.c-team { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-time, .c-lap, .c-avg, .c-top { font-variant-numeric: tabular-nums; }
+.c-ot, .c-spin { text-align: center; font-variant-numeric: tabular-nums; }
+.c-lap.purple { color: #d08bff; font-weight: 700; }
+
+.actions {
+  display: grid;
+  grid-auto-flow: column;
+  gap: 14px;
+  justify-content: center;
+}
+.action-card { min-width: 210px; text-align: center; }
+
+/* ---------------------------- loading ------------------------------ */
+
+.loading-screen { justify-content: center; gap: 22px; }
+.spinner {
+  width: 46px; height: 46px;
+  border: 4px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.85s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.loading-text { color: var(--muted); font-size: 15px; letter-spacing: 0.6px; }
+
+/* Narrow screens: let the results table scroll rather than squash. */
+@media (max-width: 1100px) {
+  .results-table { overflow-x: auto; }
+  .results-row { min-width: 1000px; }
+  .actions { grid-auto-flow: row; }
+}

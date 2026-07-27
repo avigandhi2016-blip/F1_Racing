@@ -1,0 +1,609 @@
+/**
+ * Apex Grand Prix - entry point.
+ *
+ * Owns the renderer, the screen flow (title -> driver -> circuit -> race -> replay
+ * -> results), the input manager, and the render loop including split-screen.
+ *
+ * Physics runs at a fixed timestep inside RaceState regardless of frame rate
+ * (spec section 13); this file only decides what to draw.
+ */
+import * as THREE from '../vendor/three.module.js';
+
+import { Track } from './track/trackGeometry.js';
+import { buildTrackMeshes, buildEnvironment } from './track/trackMesh.js';
+import { findTrack } from './data/tracks.js';
+import { buildCar } from './render/carModel.js';
+import { CameraRig, VIEW_LABELS } from './render/cameras.js';
+import { RaceState, PHASE } from './race/raceState.js';
+import { ReplayManager, REPLAY_DURATION } from './replay/replayManager.js';
+import { Hud, formatTime } from './ui/hud.js';
+import { GameAudio } from './audio/audio.js';
+import { driverName, teamName } from './data/teams.js';
+import * as Screens from './ui/screens.js';
+import { InputManager } from './input.js';
+import { computeViewports, isSideBySide } from './ui/layout.js';
+
+/* ============================== input ============================== */
+
+
+/* ============================== game =============================== */
+
+class Game {
+  constructor() {
+    this.canvas = document.getElementById('scene');
+    this.overlay = document.getElementById('hud');
+    this.overlayCtx = this.overlay.getContext('2d');
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.input = new InputManager(window);
+    this.audio = new GameAudio();
+    this.input.onFirstInput = () => this.audio.start();
+    window.addEventListener('pointerdown', () => this.audio.start(), { once: true });
+
+    this.clock = new THREE.Clock();
+    this.rigs = [];
+    this.carVisuals = [];
+    this.state = 'menu';
+    this.fpsSamples = [];
+
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+
+    // Global toggles.
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'm' || e.key === 'M') {
+        this.muted = !this.muted;
+        this.audio.setMuted(this.muted);
+      }
+    });
+
+    this.loop = this.loop.bind(this);
+    requestAnimationFrame(this.loop);
+  }
+
+  resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.overlay.width = Math.floor(w * Math.min(window.devicePixelRatio, 2));
+    this.overlay.height = Math.floor(h * Math.min(window.devicePixelRatio, 2));
+    this.overlay.style.width = w + 'px';
+    this.overlay.style.height = h + 'px';
+    this.overlayScale = this.overlay.width / w;
+    this.viewports = null;
+  }
+
+  /** Viewport rectangles in CSS pixels, top-left origin (spec section 5). */
+  computeViewports(count) {
+    return computeViewports(count, window.innerWidth, window.innerHeight);
+  }
+
+  /* ------------------------- screen flow -------------------------- */
+
+  async run() {
+    for (;;) {
+      try {
+        const mode = await Screens.showTitle();
+        const players = [];
+        for (let i = 0; i < mode; i++) {
+          const taken = players.map((p) => p.driverId);
+          players.push(await Screens.showDriverSelect(i, taken, mode));
+        }
+        const trackId = await Screens.showTrackSelect();
+
+        Screens.showLoading('Building the circuit…');
+        // Yield a frame so the loading screen actually paints.
+        await new Promise((r) => setTimeout(r, 30));
+
+        await this.startRace(mode, players, trackId);
+      } catch (err) {
+        if (err && err.message === 'cancelled') continue; // Esc: go back a step
+        console.error(err);
+        Screens.showError(err?.message || String(err));
+        return;
+      }
+    }
+  }
+
+  /* --------------------------- race setup ------------------------- */
+
+  async startRace(mode, players, trackId) {
+    this.teardownRace();
+
+    const track = new Track(findTrack(trackId));
+    this.track = track;
+
+    this.scene = new THREE.Scene();
+    const env = buildEnvironment(track, this.scene, this.renderer);
+    this.sun = env.sun;
+    buildTrackMeshes(track, this.scene);
+
+    this.race = new RaceState(track, {
+      mode,
+      players,
+      onEvent: (e) => this.onRaceEvent(e),
+    });
+
+    // Car models.
+    this.carVisuals = this.race.cars.map((car) => {
+      const model = buildCar(car.team, car.driver);
+      this.scene.add(model.group);
+      return model;
+    });
+
+    // One camera rig per player.
+    this.viewports = this.computeViewports(mode);
+    this.rigs = this.race.players.map((_, i) => {
+      const vp = this.viewports[i];
+      const rig = new CameraRig(vp.w / vp.h);
+      rig.setView('chase');
+      return rig;
+    });
+
+    this.hud = new Hud(track);
+    this.audio.allocateVoices(mode);
+    this.audio.setCrowdBase(0.025);
+
+    this.replay = null;
+    this.followOverride = null;
+    this.state = 'racing';
+    this.lastCountdownLights = -1;
+    Screens.hideUI();
+    this.clock.getDelta(); // discard the loading pause
+
+    // Wait until the race is over and the player has chosen what to do next.
+    await this.raceLifecycle(mode, players, trackId);
+  }
+
+  async raceLifecycle(mode, players, trackId) {
+    // Wait for the race to finish.
+    await new Promise((resolve) => { this.onRaceComplete = resolve; });
+
+    for (;;) {
+      const canReplay = this.race.events.some((e) => e.playerIndex >= 0);
+      const action = await Screens.showResults(this.race, this.track, { canReplay });
+
+      if (action === 'replay') {
+        Screens.hideUI();
+        await this.playReplay();
+        continue;                                   // back to the results screen
+      }
+      if (action === 'again') {
+        Screens.showLoading('Back to the grid…');
+        await new Promise((r) => setTimeout(r, 30));
+        await this.startRace(mode, players, trackId);
+        return;
+      }
+      this.teardownRace();
+      return;                                       // back to the main menu
+    }
+  }
+
+  playReplay() {
+    return new Promise((resolve) => {
+      this.replay = new ReplayManager(this.race);
+      this.replayResolve = resolve;
+      this.state = 'replay';
+      // Replays always start on the chase camera; the player may switch (spec 10).
+      for (const rig of this.rigs) { rig.setView('chase'); rig.initialised = false; }
+      this.viewports = this.computeViewports(1);
+      this.rigs[0].setAspect(this.viewports[0].w / this.viewports[0].h);
+      this.clock.getDelta();
+    });
+  }
+
+  finishReplay() {
+    this.state = 'postrace';
+    this.replay?.restoreFinalState();
+    this.replay = null;
+    this.audio.silenceEngines();
+    this.viewports = this.computeViewports(this.race.mode);
+    this.rigs.forEach((rig, i) => {
+      rig.setAspect(this.viewports[i].w / this.viewports[i].h);
+      rig.initialised = false;
+    });
+    this.replayResolve?.();
+    this.replayResolve = null;
+  }
+
+  teardownRace() {
+    if (this.carVisuals) for (const v of this.carVisuals) v.dispose?.();
+    this.carVisuals = [];
+    this.rigs = [];
+    this.race = null;
+    this.replay = null;
+    this.scene = null;
+    this.state = 'menu';
+    this.audio.silenceEngines();
+  }
+
+  /* --------------------------- race events ------------------------ */
+
+  onRaceEvent(e) {
+    switch (e.type) {
+      case 'collision':
+        this.audio.collision(e.force);
+        for (const car of e.cars) {
+          if (!car.isPlayer) continue;
+          const rig = this.rigs[car.playerIndex];
+          rig?.addShake(Math.min(1, e.force / 14));
+        }
+        break;
+      case 'replayEvent': {
+        const ev = e.event;
+        if (ev.type === 'TOP_SPEED') {
+          this.hud?.flashTopSpeed(ev.data.speed);
+          this.audio.cheer(0.35);
+        }
+        if (ev.type === 'OVERTAKE') {
+          this.hud?.addMessage(ev.data.gained
+            ? `Overtake on ${ev.data.rival}`
+            : `${ev.data.rival} got past`);
+          this.audio.cheer(0.6);
+        }
+        if (ev.type === 'SPIN_OFF') this.audio.cheer(0.25);
+        break;
+      }
+      case 'recovered':
+        if (e.car.isPlayer) {
+          this.hud?.addMessage('Marshals returned you to the track', 3);
+          this.rigs[e.car.playerIndex]?.addShake(0.2);
+        }
+        break;
+      case 'raceFinished':
+        this.hud?.addMessage('Chequered flag', 4);
+        this.audio.cheer(1.4);
+        this.state = 'postrace';
+        // Let the flag moment breathe before the results appear.
+        setTimeout(() => {
+          this.audio.silenceEngines();
+          this.onRaceComplete?.();
+          this.onRaceComplete = null;
+        }, 2600);
+        break;
+      default: break;
+    }
+  }
+
+  /* ----------------------------- loop ----------------------------- */
+
+  loop() {
+    requestAnimationFrame(this.loop);
+    const dt = Math.min(0.05, this.clock.getDelta());
+
+    if (this.state === 'racing' || this.state === 'postrace') this.updateRacing(dt);
+    else if (this.state === 'replay') this.updateReplay(dt);
+
+    this.input.endFrame();
+
+    // Rolling frame-rate readout for the debug corner.
+    this.fpsSamples.push(dt);
+    if (this.fpsSamples.length > 40) this.fpsSamples.shift();
+  }
+
+  updateRacing(dt) {
+    const race = this.race;
+    if (!race) return;
+
+    // Camera switches (edge-triggered, per player).
+    race.players.forEach((car, i) => {
+      if (this.input.cameraPressed(i, race.mode)) {
+        const view = this.rigs[i].cycleView();
+        this.audio.blip(520, 0.06, 0.08);
+        this.hud?.addMessage(`${race.mode === 2 ? `P${i + 1}: ` : ''}${VIEW_LABELS[view]}`, 1.2);
+      }
+    });
+
+    const inputs = race.players.map((_, i) =>
+      this.state === 'racing' ? this.input.driveInput(i, race.mode) : { throttle: 0, brake: 0.3, steer: 0 });
+
+    race.update(dt, inputs);
+
+    // Countdown light blips.
+    if (race.phase === PHASE.COUNTDOWN) {
+      const lights = this.countdownLights(race.countdown);
+      if (lights !== this.lastCountdownLights) {
+        this.lastCountdownLights = lights;
+        if (lights > 0) this.audio.blip(320, 0.16, 0.16);
+      }
+    } else if (this.lastCountdownLights !== 99) {
+      this.lastCountdownLights = 99;
+      this.audio.blip(880, 0.3, 0.2);
+      this.hud?.addMessage('GO', 1.2);
+    }
+
+    this.syncCarVisuals();
+    this.updateCameras(dt, race.players);
+    this.audio.update(dt, race.players, race.cars);
+    this.hud?.update(dt);
+    this.render(race.players);
+  }
+
+  updateReplay(dt) {
+    const replay = this.replay;
+    if (!replay) return;
+
+    if (this.input.cameraPressed(0, 1) || this.input.consume('c')) {
+      const view = this.rigs[0].cycleView();
+      this.audio.blip(520, 0.06, 0.08);
+    }
+    if (this.input.consume('Escape') || this.input.consume('Enter')) {
+      this.finishReplay();
+      return;
+    }
+
+    const followed = replay.update(dt);
+    if (replay.finished) { this.finishReplay(); return; }
+
+    if (followed) {
+      replay.applyPose();
+      this.followOverride = followed;
+      this.syncCarVisuals();
+      this.updateCameras(dt, [followed]);
+      this.audio.update(dt, [followed], this.race.cars);
+    }
+    this.hud?.update(dt);
+    this.render(followed ? [followed] : []);
+  }
+
+  syncCarVisuals() {
+    this.race.cars.forEach((car, i) => {
+      const model = this.carVisuals[i];
+      const v = car.vehicle;
+      model.group.position.set(v.x, v.y, v.z);
+      model.group.rotation.set(0, v.yaw, 0);
+      // Lean the body a little into the corner and under braking - sells the load.
+      model.body.rotation.z = -Math.max(-0.06, Math.min(0.06, v.v * 0.006));
+      model.body.rotation.x = Math.max(-0.03, Math.min(0.03, -v.lastAx0 * 0.0016));
+      // Not negated: a positive steer angle turns the car toward world +X, and
+      // rotating the wheel hubs by a positive angle points them the same way.
+      model.setSteer(v.steer);
+      model.roll(v.wheelSpin);
+    });
+  }
+
+  updateCameras(dt, followCars) {
+    followCars.forEach((car, i) => {
+      const rig = this.rigs[i];
+      if (!rig || !car) return;
+      const model = this.carVisuals[this.race.cars.indexOf(car)];
+      rig.update(model.group, model.anchors, car.vehicle.speed, dt);
+    });
+
+  }
+
+  /**
+   * Aims the sun's shadow camera at one car.
+   *
+   * Called before EACH viewport is drawn, not once per frame. The shadow camera only
+   * covers about 140 m, so pointing it at player 1 and leaving it there put
+   * everything around player 2 outside the shadow map - and outside means shadowed,
+   * so the whole of player 2's half of the screen went dark as soon as the two of
+   * them were more than a corner apart.
+   */
+  aimSunAt(car) {
+    if (!this.sun || !car) return;
+    const v = car.vehicle;
+    this.sun.position.set(v.x + 220, v.y + 380, v.z + 140);
+    this.sun.target.position.set(v.x, v.y, v.z);
+    this.sun.target.updateMatrixWorld();
+  }
+
+  countdownLights(countdown) {
+    const thresholds = [4.0, 3.2, 2.4, 1.6, 0.8];
+    return thresholds.filter((t) => countdown <= t).length;
+  }
+
+  /* ---------------------------- render ---------------------------- */
+
+  render(followCars) {
+    if (!this.scene) return;
+    const vps = this.viewports || this.computeViewports(followCars.length || 1);
+    const h = window.innerHeight;
+
+    this.renderer.setScissorTest(vps.length > 1);
+    followCars.forEach((car, i) => {
+      const rig = this.rigs[i];
+      const vp = vps[i];
+      if (!rig || !vp) return;
+      rig.setAspect(vp.w / vp.h);
+      // Each player gets the shadow camera pointed at their own car, so both halves
+      // of a split screen are lit correctly. three.js rebuilds the shadow map on
+      // every render() call, so moving the light here is enough.
+      this.aimSunAt(car);
+      // WebGL's viewport origin is bottom-left; our rectangles are top-left.
+      const y = h - (vp.y + vp.h);
+      this.renderer.setViewport(vp.x, y, vp.w, vp.h);
+      this.renderer.setScissor(vp.x, y, vp.w, vp.h);
+      this.renderer.render(this.scene, rig.camera);
+    });
+    this.renderer.setScissorTest(false);
+
+    this.drawOverlay(followCars, vps);
+  }
+
+  drawOverlay(followCars, vps) {
+    const ctx = this.overlayCtx;
+    const scale = this.overlayScale;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
+    ctx.scale(scale, scale);
+
+    if (!this.race || !this.hud) return;
+
+    followCars.forEach((car, i) => {
+      const vp = vps[i];
+      if (!vp || !car) return;
+      this.hud.draw(ctx, vp, {
+        car,
+        race: this.race,
+        cameraView: this.rigs[i].view,
+        isReplay: this.state === 'replay',
+        label: this.race.mode === 2 && this.state !== 'replay' ? `P${car.playerIndex + 1}` : '',
+      });
+    });
+
+    // Split-screen divider, along whichever edge the two panes actually meet.
+    if (vps.length > 1) {
+      ctx.fillStyle = 'rgba(0,0,0,0.85)';
+      if (isSideBySide(vps)) ctx.fillRect(vps[1].x - 2, 0, 4, window.innerHeight);
+      else ctx.fillRect(0, vps[1].y - 2, window.innerWidth, 4);
+    }
+
+    if (this.race.phase === PHASE.COUNTDOWN) this.drawStartLights(ctx);
+    if (this.state === 'replay') this.drawReplayOverlay(ctx);
+  }
+
+  /** Five red lights, then out - a standing start (spec section 5). */
+  drawStartLights(ctx) {
+    const w = window.innerWidth;
+    const lit = this.countdownLights(this.race.countdown);
+    const n = 5;
+    const r = Math.max(14, Math.min(30, w / 46));
+    const gap = r * 2.9;
+    const totalW = gap * (n - 1);
+    const cx = w / 2 - totalW / 2;
+    const cy = Math.max(60, window.innerHeight * 0.13);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(8,10,14,0.72)';
+    ctx.beginPath();
+    ctx.roundRect(cx - r * 2.2, cy - r * 1.9, totalW + r * 4.4, r * 3.8, r * 0.6);
+    ctx.fill();
+
+    for (let i = 0; i < n; i++) {
+      const x = cx + i * gap;
+      ctx.beginPath();
+      ctx.arc(x, cy, r, 0, 7);
+      if (i < lit) {
+        ctx.fillStyle = '#ff2b2b';
+        ctx.shadowColor = '#ff2b2b';
+        ctx.shadowBlur = r * 1.2;
+      } else {
+        ctx.fillStyle = 'rgba(60,20,20,0.9)';
+        ctx.shadowBlur = 0;
+      }
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    ctx.restore();
+  }
+
+  drawReplayOverlay(ctx) {
+    const w = window.innerWidth, h = window.innerHeight;
+    const replay = this.replay;
+    if (!replay) return;
+    const u = h / 1000;
+
+    // Broadcast-style caption strip.
+    const caption = replay.captionFor();
+    if (caption) {
+      const x = 30 * u, y = h - 190 * u;
+      const boxW = 520 * u, boxH = 86 * u;
+      ctx.fillStyle = 'rgba(8,10,14,0.78)';
+      ctx.beginPath();
+      ctx.roundRect(x, y, boxW, boxH, 8 * u);
+      ctx.fill();
+      ctx.fillStyle = caption.team.primary;
+      ctx.fillRect(x, y, 7 * u, boxH);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${30 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(caption.title, x + 24 * u, y + 28 * u);
+
+      ctx.font = `600 ${18 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+      const sub = [driverName(caption.driver), caption.detail].filter(Boolean).join(' · ');
+      ctx.fillText(sub, x + 24 * u, y + 60 * u);
+
+      ctx.textAlign = 'right';
+      ctx.font = `600 ${16 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillText(`race time ${formatTime(caption.raceTime)}`, x + boxW - 20 * u, y + 60 * u);
+      if (caption.playerLabel) {
+        ctx.fillStyle = '#ffd34d';
+        ctx.fillText(caption.playerLabel, x + boxW - 20 * u, y + 26 * u);
+      }
+    }
+
+    // REPLAY badge and progress through the minute.
+    ctx.textAlign = 'left';
+    ctx.font = `800 ${26 * u}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = '#ff4d4d';
+    ctx.fillText('● REPLAY', 30 * u, h - 224 * u);
+
+    const barW = w - 60 * u;
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(30 * u, h - 74 * u, barW, 6 * u);
+    ctx.fillStyle = '#ffd34d';
+    ctx.fillRect(30 * u, h - 74 * u, barW * Math.min(1, replay.elapsed / REPLAY_DURATION), 6 * u);
+
+    ctx.font = `600 ${15 * u}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.fillText('Shift or C to change camera · Enter to skip', 30 * u, h - 46 * u);
+
+    // Closing card: finishing positions and total race time (spec section 10).
+    if (replay.showingEndCard) this.drawReplayEndCard(ctx);
+  }
+
+  drawReplayEndCard(ctx) {
+    const w = window.innerWidth, h = window.innerHeight;
+    const u = h / 1000;
+    const results = this.race.results();
+    const boxW = Math.min(w * 0.62, 700 * u);
+    const rows = Math.min(results.length, 14);
+    const boxH = (120 + rows * 42) * u;
+    const x = (w - boxW) / 2, y = (h - boxH) / 2;
+
+    ctx.fillStyle = 'rgba(6,8,12,0.9)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, boxW, boxH, 12 * u);
+    ctx.fill();
+
+    ctx.textAlign = 'center';
+    ctx.font = `800 ${34 * u}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('FINAL POSITIONS', x + boxW / 2, y + 42 * u);
+
+    ctx.font = `600 ${17 * u}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText(`Total race time ${formatTime(results[0]?.totalTime)}`, x + boxW / 2, y + 74 * u);
+
+    ctx.textAlign = 'left';
+    for (let i = 0; i < rows; i++) {
+      const r = results[i];
+      const ry = y + (108 + i * 42) * u;
+      ctx.fillStyle = r.car.isPlayer ? 'rgba(255,255,255,0.14)' : 'transparent';
+      ctx.fillRect(x + 20 * u, ry - 16 * u, boxW - 40 * u, 34 * u);
+      ctx.fillStyle = r.team.primary;
+      ctx.fillRect(x + 20 * u, ry - 16 * u, 5 * u, 34 * u);
+
+      ctx.font = `700 ${19 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(String(r.position).padStart(2), x + 40 * u, ry);
+      ctx.fillText(driverName(r.driver), x + 82 * u, ry);
+      ctx.font = `600 ${16 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.fillText(teamName(r.team), x + 300 * u, ry);
+      ctx.textAlign = 'right';
+      ctx.fillText(i === 0 ? formatTime(r.totalTime)
+        : `+${(r.totalTime - results[0].totalTime).toFixed(3)}`, x + boxW - 34 * u, ry);
+      ctx.textAlign = 'left';
+    }
+  }
+}
+
+/* ============================== boot ============================== */
+
+const game = new Game();
+game.run();
+window.__game = game; // handy for poking at from the console

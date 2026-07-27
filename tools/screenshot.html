@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apex Grand Prix - view check</title>
+  <style>
+    body { margin: 0; background: #0a0d12; color: #eef2f6;
+           font-family: "Segoe UI", sans-serif; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px; }
+    .cell { position: relative; }
+    .cell canvas { display: block; width: 100%; height: auto; }
+    .label { position: absolute; left: 10px; top: 8px; font-size: 15px; font-weight: 700;
+             background: rgba(0,0,0,0.6); padding: 3px 9px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="grid" id="grid"></div>
+  <script type="module" src="screenshot.js"></script>
+</body>
+</html>
