@@ -72,6 +72,29 @@ function integrateSegments(segments, defaultWidth) {
  * 1b. Closure solver
  * ------------------------------------------------------------------ */
 
+/** Solves a symmetric 3x3 system by Gaussian elimination. Null if singular. */
+function solve3x3(M, rhs) {
+  const a = [
+    [M[0][0], M[0][1], M[0][2], rhs[0]],
+    [M[1][0], M[1][1], M[1][2], rhs[1]],
+    [M[2][0], M[2][1], M[2][2], rhs[2]],
+  ];
+  for (let col = 0; col < 3; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < 3; r++) {
+      if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+    }
+    if (Math.abs(a[pivot][col]) < 1e-12) return null;
+    [a[col], a[pivot]] = [a[pivot], a[col]];
+    for (let r = 0; r < 3; r++) {
+      if (r === col) continue;
+      const f = a[r][col] / a[col][col];
+      for (let c = col; c < 4; c++) a[r][c] -= f * a[col][c];
+    }
+  }
+  return [a[0][3] / a[0][0], a[1][3] / a[1][1], a[2][3] / a[2][2]];
+}
+
 /**
  * Adjust straight lengths and corner radii so the lap closes on itself exactly.
  *
@@ -93,11 +116,19 @@ export function solveClosure(segments) {
   const segs = segments.map((s) => ({ ...s }));
   const original = segments.map((s) => ({ ...s }));
 
-  // Walk the loop, recording each segment's unit contribution to the end point.
-  // For a straight that is (sin h, cos h); for an arc it is (arc displacement)/r.
+  /**
+   * Walk the loop, recording how the end point moves per unit of each parameter.
+   *   straight length: (sin h, cos h)
+   *   corner radius:   (arc displacement) / r, since scaling r scales the arc
+   *   corner angle:    opening a corner by d0 rotates EVERYTHING after it about the
+   *                    corner's start, so the end point sweeps perpendicular to the
+   *                    line from that corner to the finish. Exact, and the reason a
+   *                    tiny angle change can close a lap that lengths alone cannot.
+   */
   const measure = () => {
     let heading = 0, x = 0, z = 0;
     const params = [];
+    const pivots = [];
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
       if (seg.s !== undefined) {
@@ -118,8 +149,18 @@ export function solveClosure(segments) {
           az += Math.cos(heading) * step;
         }
         params.push({ i, kind: 'r', value: seg.r, ux: ax / seg.r, uz: az / seg.r });
+        // Angle parameter, with the pivot recorded so its derivative can be filled
+        // in once the finishing point is known.
+        params.push({ i, kind: 'a', value: seg.a, pivotX: x, pivotZ: z });
+        pivots.push(params[params.length - 1]);
         x += ax; z += az;
       }
+    }
+    // Rotating the remainder about the pivot sweeps the end point perpendicular to
+    // the vector from pivot to end. DEG converts to "per degree of angle".
+    for (const p of pivots) {
+      p.ux = (z - p.pivotZ) * DEG;
+      p.uz = -(x - p.pivotX) * DEG;
     }
     return { errX: x, errZ: z, params };
   };
@@ -127,43 +168,53 @@ export function solveClosure(segments) {
   const before = measure();
   const locked = new Set();
   // How readily each kind of parameter gives way, and how far it may travel.
-  const stiffness = { s: 1.0, r: 0.18 };
-  const bounds = { s: [0.35, 2.6], r: [0.7, 1.45] };
+  // Angles are very stiff: they are the character of the circuit, and are only
+  // leaned on when lengths and radii cannot close the lap by themselves.
+  const stiffness = { s: 1.0, r: 0.18, a: 0.012 };
+  const bounds = { s: [0.3, 3.0], r: [0.65, 1.5], a: [0.82, 1.18] };
+  const key = { s: 's', r: 'r', a: 'a' };
 
-  for (let iter = 0; iter < 24; iter++) {
+  for (let iter = 0; iter < 40; iter++) {
     const { errX, errZ, params } = measure();
     if (Math.hypot(errX, errZ) < 1e-7) break;
 
-    const free = params.filter((p) => !locked.has(p.i) && !original[p.i].fix);
+    const free = params.filter((p) => !locked.has(`${p.i}${p.kind}`) && !original[p.i].fix);
     if (!free.length) break;
 
-    // Weighted minimum-norm solution of  A dp = -e,  A = [ux; uz] per parameter.
-    let a11 = 0, a12 = 0, a22 = 0;
+    /* Weighted minimum-norm solution of  A dp = -e  with THREE rows: the two
+     * position errors, and a third holding the sum of the corner angles fixed. That
+     * third row matters - the angles must still add up to a full 360 degree lap, or
+     * the circuit stops being a closed loop at all. */
+    const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     for (const p of free) {
-      const w = p.value * stiffness[p.kind];
-      a11 += w * p.ux * p.ux;
-      a12 += w * p.ux * p.uz;
-      a22 += w * p.uz * p.uz;
+      const w = Math.abs(p.value) * stiffness[p.kind];
+      const row = [p.ux, p.uz, p.kind === 'a' ? 1 : 0];
+      for (let a = 0; a < 3; a++) {
+        for (let b = 0; b < 3; b++) M[a][b] += w * row[a] * row[b];
+      }
     }
-    const det = a11 * a22 - a12 * a12;
-    if (Math.abs(det) < 1e-9) break; // degenerate - nothing left to push on
-    const l1 = (-errX * a22 + errZ * a12) / det;
-    const l2 = (-errZ * a11 + errX * a12) / det;
+    const rhs = [-errX, -errZ, 0];
+    const lambda = solve3x3(M, rhs);
+    if (!lambda) break;   // degenerate - nothing left to push on
 
     for (const p of free) {
-      const w = p.value * stiffness[p.kind];
-      const key = p.kind === 's' ? 's' : 'r';
-      const base = p.kind === 's' ? original[p.i].s : original[p.i].r;
+      const w = Math.abs(p.value) * stiffness[p.kind];
+      const row = [p.ux, p.uz, p.kind === 'a' ? 1 : 0];
+      const step = w * (row[0] * lambda[0] + row[1] * lambda[1] + row[2] * lambda[2]);
+      const base = original[p.i][key[p.kind]];
       const [lo, hi] = bounds[p.kind];
-      let next = p.value + w * (p.ux * l1 + p.uz * l2);
+      let next = p.value + step;
       // Clamp against the ORIGINAL authored value, not the current one, so
-      // repeated iterations cannot compound into a runaway stretch.
-      if (next < base * lo) { next = base * lo; locked.add(p.i); }
-      if (next > base * hi) { next = base * hi; locked.add(p.i); }
-      segs[p.i][key] = next;
+      // repeated iterations cannot compound into a runaway stretch. Angles are
+      // clamped on magnitude so a corner can never flip direction.
+      const min = base >= 0 ? base * lo : base * hi;
+      const max = base >= 0 ? base * hi : base * lo;
+      if (next < min) { next = min; locked.add(`${p.i}${p.kind}`); }
+      if (next > max) { next = max; locked.add(`${p.i}${p.kind}`); }
+      segs[p.i][key[p.kind]] = next;
     }
-    // Keep iterating: changing a radius slightly changes how the arc is stepped,
-    // so the linear model is very good but not perfect. A few passes nail it.
+    // Keep iterating: rotating the remainder of the lap is only linear for small
+    // steps, so a few passes are needed to converge.
   }
 
   // Balance elevation: the sum of grade * length over the lap must be zero.
@@ -595,6 +646,8 @@ export class Track {
       safety: 0.86,
     });
 
+    this.buildPitLane();
+
     // Checkpoints roughly every 60 m, used to validate laps and rank cars.
     this.checkpointCount = Math.max(8, Math.round(this.length / 60));
     this.startLineS = 0;
@@ -607,6 +660,77 @@ export class Track {
       }),
       { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, minY: Infinity, maxY: -Infinity }
     );
+  }
+
+  /**
+   * The pit lane: a paved strip alongside the first straight, between the kerb and
+   * the barrier (which is pushed out to make room for it). Cars peel in just after
+   * the start line, stop in the boxes, and rejoin before the first corner.
+   */
+  buildPitLane() {
+    // Length of the first straight, which is where the pits go.
+    const first = this.segments.find((seg) => seg.s !== undefined);
+    const straight = Math.max(120, first ? first.s : 200);
+    const halfWidth = this.samples[0].width * 0.5;
+
+    this.pit = {
+      entryS: this.wrapS(straight * 0.07),
+      boxS: this.wrapS(straight * 0.46),
+      exitS: this.wrapS(straight * 0.90),
+      // Distance from the centreline out to the middle of the pit lane. Negative,
+      // so the pits are on the left, away from the racing line's usual side.
+      lateral: -(halfWidth + 6.5),
+      innerEdge: halfWidth + 2.4,
+      outerEdge: halfWidth + 10.6,
+      speedLimit: 22,        // m/s, about 80 km/h
+      stopSeconds: 3.4,      // how long the tyre change takes
+    };
+    // Every car needs its OWN box, spread along the lane - otherwise the whole field
+    // tries to stop on the same square metre and ends up in a heap.
+    const usable = Math.max(80, straight * 0.62);
+    this.pit.boxSpacing = Math.min(26, usable / 14);
+    this.pit.firstBoxS = this.wrapS(straight * 0.20);
+    // Barrier gets pushed out along this stretch so the pit lane fits inside it.
+    const needed = this.pit.outerEdge - halfWidth + 2.5;
+    for (const s of this.samples) {
+      const inStretch = this.pitStretchCovers(s.s);
+      s.barrier = inStretch
+        ? Math.max(this.def.barrierOffset ?? 12.1, needed)
+        : (this.def.barrierOffset ?? 12.1);
+    }
+    // Ease the barrier out and back so it does not step abruptly.
+    smoothClosed(this.samples, 'barrier', 14, 0.5);
+  }
+
+  /** True for the stretch of lap the pit lane runs alongside. */
+  pitStretchCovers(s) {
+    const from = this.pit.entryS - 40;
+    const to = this.pit.exitS + 40;
+    const w = this.wrapS(s);
+    return from < to ? (w >= from && w <= to) : (w >= from || w <= to);
+  }
+
+  /** Is this position inside the pit lane surface? */
+  inPitLane(s, lateral) {
+    if (!this.pit) return false;
+    if (lateral > -this.pit.innerEdge || lateral < -this.pit.outerEdge) return false;
+    return this.pitStretchCovers(s);
+  }
+
+  /** The point of the lap where a given car's own pit box sits. */
+  pitBoxFor(index) {
+    return this.wrapS(this.pit.firstBoxS + index * this.pit.boxSpacing);
+  }
+
+  /** Where the pit lane wants a car to be at a given point of the lap. */
+  pitPointAt(s) {
+    const smp = this.sampleAtS(s);
+    return {
+      x: smp.x + smp.nx * this.pit.lateral,
+      y: smp.y,
+      z: smp.z + smp.nz * this.pit.lateral,
+      sample: smp,
+    };
   }
 
   sampleAtS(s) {
@@ -667,13 +791,16 @@ export class Track {
     const half = s.width * 0.5;
     const absL = Math.abs(lateral);
 
+    const atS = this.wrapS(s.s + along);
     let surface = 'asphalt';
     if (absL > half + 1.6) surface = 'grass';
     else if (absL > half) surface = 'kerb';
+    // The pit lane is paved, and sits outside the kerb along the main straight.
+    if (surface !== 'asphalt' && this.inPitLane(atS, lateral)) surface = 'pit';
 
     return {
       index: best,
-      s: this.wrapS(s.s + along),
+      s: atS,
       lateral,
       width: s.width,
       sample: s,

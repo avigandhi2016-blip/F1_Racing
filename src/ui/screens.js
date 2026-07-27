@@ -8,8 +8,10 @@
  */
 import { TEAMS, teamName, driverName, findTeam } from '../data/teams.js';
 import { TRACKS } from '../data/tracks.js';
+import { solveClosure } from '../track/trackGeometry.js';
 import { teamBadgeCanvas, driverPortraitCanvas } from '../render/carModel.js';
 import { STEERING_LEVELS, DEFAULT_STEERING_LEVEL } from '../physics/vehicle.js';
+import { RACE_LENGTHS, DEFAULT_RACE_LENGTH } from '../race/raceState.js';
 import { formatTime } from './hud.js';
 
 const root = () => document.getElementById('ui');
@@ -106,7 +108,7 @@ export function showTitle() {
     wrap.appendChild(brand);
 
     wrap.appendChild(el('p', 'tagline',
-      '7 teams · 14 cars · 9 circuits · 5 laps · no gimmicks'));
+      '7 teams · 14 cars · 9 circuits · 5, 7 or 10 laps · no gimmicks'));
 
     const cards = [];
     const grid = el('div', 'mode-grid');
@@ -281,11 +283,43 @@ function statBar(label, value) {
 
 /* --------------------------- track select -------------------------- */
 
+/** Remembered between races. */
+let rememberedLaps = DEFAULT_RACE_LENGTH;
+
+/** @returns { trackId, laps } */
 export function showTrackSelect() {
   return new Promise((resolve, reject) => {
     const ui = clear();
     const wrap = el('div', 'screen');
     wrap.appendChild(header('Choose a circuit', 'Ordered from easiest to hardest'));
+
+    /* --- race length --- */
+    let laps = rememberedLaps;
+    const lapBlock = el('div', 'setting-block');
+    const lapHead = el('div', 'setting-head');
+    lapHead.appendChild(el('span', 'setting-title', 'Race length'));
+    lapHead.appendChild(el('span', 'setting-note',
+      'The longer races include a compulsory pit stop for fresh tyres'));
+    lapBlock.appendChild(lapHead);
+
+    const lapRow = el('div', 'setting-row');
+    const lapCards = [];
+    for (const option of RACE_LENGTHS) {
+      const card = el('div', 'setting-option');
+      card.appendChild(el('div', 'setting-option-name', option.name));
+      card.appendChild(el('div', 'setting-option-blurb', option.blurb));
+      lapRow.appendChild(card);
+      lapCards.push(card);
+    }
+    lapBlock.appendChild(lapRow);
+    wrap.appendChild(lapBlock);
+
+    const paintLaps = () => {
+      RACE_LENGTHS.forEach((option, i) => {
+        lapCards[i].classList.toggle('chosen', option.laps === laps);
+      });
+    };
+    paintLaps();
 
     const grid = el('div', 'track-grid');
     const cards = [];
@@ -313,11 +347,24 @@ export function showTrackSelect() {
       card.appendChild(diff);
 
       card.appendChild(el('div', 'card-desc', t.notes || ''));
-      card.appendChild(el('div', 'card-keys', `${t.laps} laps`));
+      const lapNote = el('div', 'card-keys', '');
+      card.appendChild(lapNote);
+      card.__lapNote = lapNote;
 
       grid.appendChild(card);
       cards.push(card);
     });
+
+    // Every circuit card shows the chosen length, so it updates with the setting.
+    const paintCards = () => {
+      const option = RACE_LENGTHS.find((r) => r.laps === laps) || RACE_LENGTHS[0];
+      let note;
+      if (option.practice) note = 'Practice · 1 lap on your own';
+      else if (option.pitLap) note = `${option.laps} laps · pit stop on lap ${option.pitLap}`;
+      else note = `${option.laps} laps`;
+      for (const card of cards) card.__lapNote.textContent = note;
+    };
+    paintCards();
 
     if (TRACKS.length < 9) {
       const note = el('div', 'coming-soon');
@@ -330,9 +377,24 @@ export function showTrackSelect() {
     wrap.appendChild(hint('Arrow keys to move · Enter to race · Esc to go back'));
     ui.appendChild(wrap);
 
-    const teardown = makeSelectable(cards, {
-      columns: 3,
-      onChoose: (i) => { teardown(); resolve(available[i].id); },
+    // Race length joins the same arrow-key list as the circuits: choosing a length
+    // sets it and stays put, choosing a circuit starts the race.
+    const allCards = [...lapCards, ...cards];
+    const teardown = makeSelectable(allCards, {
+      columns: RACE_LENGTHS.length,
+      initialFocus: Math.max(0, RACE_LENGTHS.findIndex((r) => r.laps === laps)),
+      onChoose: (i) => {
+        if (i < lapCards.length) {
+          laps = RACE_LENGTHS[i].laps;
+          rememberedLaps = laps;
+          paintLaps();
+          paintCards();
+          return 'stay';
+        }
+        teardown();
+        resolve({ trackId: available[i - lapCards.length].id, laps });
+        return undefined;
+      },
       onCancel: () => { teardown(); reject(new Error('cancelled')); },
     });
   });
@@ -345,10 +407,14 @@ function trackThumb(def) {
   canvas.className = 'track-thumb';
   const ctx = canvas.getContext('2d');
 
-  // Walk the segments to trace the shape - cheap, and no Track build needed.
+  // Trace the SOLVED segments, not the authored ones. The closure solver adjusts
+  // lengths, radii and angles to make the lap join up, so drawing the raw numbers
+  // would show a circuit subtly different from the one you are about to drive.
+  const { segments } = solveClosure(def.segments);
+
   const pts = [];
   let x = 0, z = 0, heading = 0;
-  for (const seg of def.segments) {
+  for (const seg of segments) {
     if (seg.s !== undefined) {
       const n = Math.max(1, Math.round(seg.s / 6));
       for (let i = 0; i < n; i++) {

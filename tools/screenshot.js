@@ -29,8 +29,12 @@ const scene = new THREE.Scene();
 const env = buildEnvironment(track, scene, null);
 buildTrackMeshes(track, scene);
 
+// ?pit=1 runs the race on until the player car is stopped in its pit box, so the
+// tyre change can be looked at.
+const wantPit = params.get('pit') === '1';
 const race = new RaceState(track, {
-  mode: 1, players: [{ driverId: 'verstappen' }], onEvent: () => {},
+  mode: 1, laps: wantPit ? 10 : 5,
+  players: [{ driverId: 'verstappen' }], onEvent: () => {},
 });
 const models = race.cars.map((car) => {
   const m = buildCar(car.team, car.driver);
@@ -41,7 +45,10 @@ for (const car of race.cars) if (!car.ai) car.ai = new AIDriver(car, track);
 
 // Run the race on so the cars are racing rather than parked on the grid.
 let t = 0;
-while (t < warm) {
+const stopWhen = () => (wantPit
+  ? race.players[0].pitState === 'stopped' && race.players[0].wheelChange > 0.85
+  : t >= warm);
+while (t < (wantPit ? 900 : warm) && !stopWhen()) {
   const inputs = race.players.map((p) => p.ai.update(PHYSICS_DT, race.cars, race));
   race.step(PHYSICS_DT, inputs);
   t += PHYSICS_DT;
@@ -51,7 +58,8 @@ race.cars.forEach((car, i) => {
   const v = car.vehicle;
   models[i].group.position.set(v.x, v.y, v.z);
   models[i].group.rotation.set(0, v.yaw, 0);
-  models[i].setSteer(-v.steer);
+  models[i].setSteer(v.steer);
+  models[i].setWheelChange(car.wheelChange || 0);
   models[i].roll(v.wheelSpin);
 });
 

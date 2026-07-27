@@ -142,9 +142,11 @@ const { AIDriver } = await import('../src/ai/aiDriver.js');
 const { ReplayManager, REPLAY_DURATION } = await import('../src/replay/replayManager.js');
 const Screens = await import('../src/ui/screens.js');
 const { InputManager } = await import('../src/input.js');
-const { Vehicle, ASSIST_PRESETS, STEERING_LEVELS, playerAssist } =
+const { Vehicle, ASSIST_PRESETS, STEERING_LEVELS, playerAssist, DEFAULT_STEERING_LEVEL } =
   await import('../src/physics/vehicle.js');
 const { computeViewports, isSideBySide } = await import('../src/ui/layout.js');
+const { RACE_LENGTHS } = await import('../src/race/raceState.js');
+const { driveLaps } = await import('./keyboardDriver.mjs');
 const THREE = await import('../vendor/three.module.js');
 
 const track = new Track(findTrack(TRACKS[0].id));
@@ -597,6 +599,103 @@ check('camera key is edge-triggered, not repeating', () => {
   return 'one switch per press, and the two players are independent';
 });
 
+/**
+ * The whole point of the default setting: it must not spin, no matter how clumsily
+ * the car is driven. Checked with a simulated keyboard player - all-or-nothing key
+ * presses - at both a quick and a slow reaction time.
+ */
+check('the default steering setting cannot be spun on a keyboard', () => {
+  const notes = [];
+  // Including a beginner: throttle pinned, braking far too late, wheel slammed to
+  // full lock. That is how the game is actually played, and it must not spin.
+  for (const [style, reaction] of [
+    ['competent', 0.16], ['competent', 0.32], ['beginner', 0.16], ['beginner', 0.30],
+  ]) {
+    const r = driveLaps(DEFAULT_STEERING_LEVEL, 2, reaction, style);
+    if (r.laps < 2) {
+      throw new Error(`${style} only completed ${r.laps} laps at ${reaction}s reaction`);
+    }
+    if (r.spins > 0) {
+      throw new Error(`${style} spun ${r.spins}x at a ${(reaction * 1000).toFixed(0)} ms reaction`);
+    }
+    // A big momentary slide is fine - that is the limiter catching it. What must
+    // never happen is a spin, which is the assertion above.
+    if (r.worstSlide > 80) {
+      throw new Error(`${style} got ${r.worstSlide.toFixed(0)} degrees sideways at `
+        + `${(reaction * 1000).toFixed(0)} ms reaction and did not recover cleanly`);
+    }
+    notes.push(`${style}/${(reaction * 1000).toFixed(0)}ms ${r.worstSlide.toFixed(0)}deg`);
+  }
+  return `0 spins - ${notes.join(', ')}`;
+});
+
+/**
+ * Spinning must stay POSSIBLE but be much harder on the calm settings - deliberately
+ * not impossible. Measured by random key-mashing in traffic, which is far worse than
+ * anyone could really drive and covers what a tidy simulated driver never does:
+ * being shoved by another car, dropping onto the grass at speed, braking and steering
+ * hard at once.
+ */
+/**
+ * The marshals must only ever lift a car that is genuinely stuck. They come in
+ * quickly now, so a false call-out would teleport a car that was simply driving
+ * slowly - which is exactly what happened while this was being built.
+ */
+check('marshals only recover cars that are actually stuck', () => {
+  let calls = 0, suspicious = 0, worst = 0;
+  for (const id of ['austria', 'usa', 'canada']) {
+    const t2 = new Track(findTrack(id));
+    const race = new RaceState(t2, {
+      mode: 1, laps: 5, players: [{ driverId: 'verstappen' }],
+      onEvent: (e) => {
+        if (e.type !== 'recovered') return;
+        calls++;
+        worst = Math.max(worst, e.speedBefore);
+        // Anything still carrying speed was not stuck.
+        if (e.speedBefore > 25) suspicious++;
+      },
+    });
+    for (const car of race.cars) if (!car.ai) car.ai = new AIDriver(car, t2);
+    let t = 0;
+    while (race.phase !== PHASE.FINISHED && t < 900) {
+      const inputs = race.players.map((p) => p.ai.update(PHYSICS_DT, race.cars, race));
+      race.step(PHYSICS_DT, inputs);
+      t += PHYSICS_DT;
+    }
+    // Deliberately no assertion about finishing order here: a backmarker having a bad
+    // race and being lapped is normal, and made this test fail at random.
+  }
+  if (suspicious > 0) {
+    throw new Error(`${suspicious} of ${calls} recoveries lifted a car still doing `
+      + `over 25 km/h (fastest ${worst.toFixed(0)} km/h)`);
+  }
+  return `${calls} recoveries over 3 races, none above ${worst.toFixed(0)} km/h`;
+});
+
+check('the calm settings are much harder to spin, but not impossible', () => {
+  const runs = 3;
+  const count = (level) => {
+    let spins = 0;
+    for (let run = 0; run < runs; run++) {
+      spins += driveLaps(level, 2, 0.16, 'chaos', true).spins;
+    }
+    return spins;
+  };
+  const normal = count('normal');
+  const sharpest = count('very-sharp');
+
+  if (sharpest === 0) {
+    throw new Error('even "Very sharp" never spins - the safety net is stuck on');
+  }
+  // Comfortably harder, but still something that can happen.
+  if (normal > sharpest * 0.6) {
+    throw new Error(`"Normal" spun ${normal}x against "Very sharp" ${sharpest}x `
+      + '- not enough of a safety net');
+  }
+  return `normal ${normal} spins vs very-sharp ${sharpest} across ${runs} runs of `
+    + 'deliberately terrible driving';
+});
+
 /* --------------------------- menu screens --------------------------- */
 
 check('title screen builds and responds to Enter', () => {
@@ -653,23 +752,134 @@ check('steering sensitivity can be set on the driver screen', () => {
   return p.then((choice) => {
     const level = STEERING_LEVELS.find((l) => l.id === choice.steering);
     if (!level) throw new Error(`unknown steering level "${choice.steering}"`);
-    // And it must actually change the car: a sharper level winds the wheel on faster.
+    // And the levels must actually change the car. Going up the scale the wheel
+    // winds on faster while the safety net - stability and rear grip - is withdrawn.
     const calm = playerAssist('very-calm');
     const sharp = playerAssist('very-sharp');
-    if (!(sharp.steerRate > calm.steerRate && sharp.steerScale > calm.steerScale)) {
-      throw new Error('steering levels do not actually differ');
+    if (!(sharp.steerRate > calm.steerRate)) throw new Error('steer rate does not increase');
+    if (!(sharp.stabilityControl < calm.stabilityControl)) {
+      throw new Error('stability does not decrease toward the sharp end');
+    }
+    if (!(sharp.rearGrip < calm.rearGrip)) {
+      throw new Error('rear grip bias does not decrease toward the sharp end');
+    }
+    // And every level must be monotonic, so the scale reads sensibly.
+    for (let i = 1; i < STEERING_LEVELS.length; i++) {
+      const a = playerAssist(STEERING_LEVELS[i - 1].id);
+      const b = playerAssist(STEERING_LEVELS[i].id);
+      if (b.steerRate <= a.steerRate || b.stabilityControl >= a.stabilityControl) {
+        throw new Error(`levels out of order at "${STEERING_LEVELS[i].name}"`);
+      }
     }
     return `${STEERING_LEVELS.length} levels, picked "${level.name}", `
-      + `rate ${calm.steerRate}..${sharp.steerRate}`;
+      + `rate ${calm.steerRate}..${sharp.steerRate}, `
+      + `stability ${calm.stabilityControl}..${sharp.stabilityControl}`;
   });
 });
 
-check('track select builds a thumbnail per circuit', () => {
+check('circuit select offers all 9 circuits and the race lengths', () => {
   const p = Screens.showTrackSelect();
   const thumbs = uiRoot.countAll((e) => e.classList.contains('track-thumb'));
-  if (thumbs !== TRACKS.length) throw new Error(`expected ${TRACKS.length} thumbnails`);
+  if (thumbs !== TRACKS.length) {
+    throw new Error(`expected ${TRACKS.length} thumbnails, got ${thumbs}`);
+  }
+  if (TRACKS.length !== 9) throw new Error(`spec asks for 9 circuits, found ${TRACKS.length}`);
+
+  const lengths = uiRoot.countAll((e) => e.classList.contains('setting-option'));
+  if (lengths !== RACE_LENGTHS.length) {
+    throw new Error(`expected ${RACE_LENGTHS.length} race lengths, got ${lengths}`);
+  }
+  // Choosing a length must set it without starting the race.
   pressKey('Enter');
-  return p.then(() => `${thumbs} circuit card(s)`);
+  if (uiRoot.countAll((e) => e.classList.contains('track-thumb')) !== TRACKS.length) {
+    throw new Error('choosing a race length closed the screen');
+  }
+  // Step past the length row into the circuits, then pick one.
+  pressKey('ArrowDown');
+  pressKey('Enter');
+  return p.then((choice) => {
+    if (!choice.trackId) throw new Error('no circuit came back');
+    if (!RACE_LENGTHS.some((r) => r.laps === choice.laps)) {
+      throw new Error(`bad race length ${choice.laps}`);
+    }
+    return `${thumbs} circuits, ${lengths} lengths, chose ${choice.trackId} over ${choice.laps} laps`;
+  });
+});
+
+/**
+ * Practice: one lap, alone on the circuit, for learning it. The grid code has to
+ * cope with a field of one - it previously left a hole in the grid and crashed.
+ */
+check('practice is one lap with the circuit to yourself', () => {
+  const notes = [];
+  for (const mode of [1, 2]) {
+    const players = mode === 1
+      ? [{ driverId: 'verstappen' }]
+      : [{ driverId: 'verstappen' }, { driverId: 'leclerc' }];
+    const race = new RaceState(track, { mode, laps: 1, players, onEvent: () => {} });
+
+    if (!race.practice) throw new Error('practice flag not set');
+    if (race.laps !== 1) throw new Error(`practice is ${race.laps} laps, expected 1`);
+    if (race.pitLap !== null) throw new Error('practice should have no pit stop');
+    if (race.cars.length !== mode) {
+      throw new Error(`${mode}-player practice has ${race.cars.length} cars, expected ${mode}`);
+    }
+    if (race.cars.some((c) => !c.isPlayer)) throw new Error('practice has AI cars in it');
+    if (race.grid.some((c) => !c)) throw new Error('practice grid has a hole in it');
+
+    // And it must actually run to the flag.
+    for (const car of race.cars) if (!car.ai) car.ai = new AIDriver(car, track);
+    let t = 0;
+    while (race.phase !== PHASE.FINISHED && t < 400) {
+      const inputs = race.players.map((p) => p.ai.update(PHYSICS_DT, race.cars, race));
+      race.step(PHYSICS_DT, inputs);
+      t += PHYSICS_DT;
+    }
+    if (race.phase !== PHASE.FINISHED) throw new Error('practice lap never finished');
+    if (race.results().length !== mode) throw new Error('results do not match the field');
+    notes.push(`${mode}P: ${race.cars.length} car(s), ${race.results()[0].totalTime.toFixed(1)}s`);
+  }
+  return notes.join(', ');
+});
+
+/**
+ * The compulsory tyre change (spec addition): 5 laps has no stop, 7 laps stops on
+ * lap 6, 10 laps stops on lap 5 - and every car must take it exactly once.
+ */
+check('pit stops happen on the right lap, for every car', () => {
+  const notes = [];
+  for (const option of RACE_LENGTHS) {
+    const race = new RaceState(track, {
+      mode: 1, laps: option.laps,
+      players: [{ driverId: 'verstappen' }],
+      onEvent: () => {},
+    });
+    if (race.laps !== option.laps) throw new Error(`race length not applied`);
+    if (race.pitLap !== option.pitLap) {
+      throw new Error(`${option.laps} laps: pit lap is ${race.pitLap}, expected ${option.pitLap}`);
+    }
+    for (const car of race.cars) if (!car.ai) car.ai = new AIDriver(car, track);
+
+    let t = 0;
+    while (race.phase !== PHASE.FINISHED && t < 900) {
+      const inputs = race.players.map((p) => p.ai.update(PHYSICS_DT, race.cars, race));
+      race.step(PHYSICS_DT, inputs);
+      t += PHYSICS_DT;
+    }
+    if (race.phase !== PHASE.FINISHED) throw new Error(`${option.laps}-lap race never finished`);
+
+    const expected = option.pitLap === null ? 0 : 1;
+    for (const car of race.cars) {
+      if (car.pitStops !== expected) {
+        throw new Error(`${option.laps} laps: ${car.driver.code} made ${car.pitStops} `
+          + `stops, expected ${expected}`);
+      }
+      // Nobody may be left stuck in the pit lane at the end.
+      if (car.pitState) throw new Error(`${car.driver.code} never left the pits`);
+    }
+    notes.push(`${option.laps} laps: ${expected} stop each`);
+  }
+  return notes.join(', ');
 });
 
 check('results screen lists all 14 cars with every required stat', () => {

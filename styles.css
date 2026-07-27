@@ -32,12 +32,15 @@ html, body {
 }
 #hud { pointer-events: none; }
 
+/* Sits top-centre, not bottom-right: the bottom right of the screen is player 2's
+   speedometer in a split screen, and this would sit on top of it. */
 #corner-help {
   position: fixed;
-  right: 10px;
-  bottom: 6px;
+  left: 50%;
+  top: 4px;
+  transform: translateX(-50%);
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.28);
+  color: rgba(255, 255, 255, 0.25);
   pointer-events: none;
   z-index: 5;
 }

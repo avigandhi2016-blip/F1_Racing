@@ -32,7 +32,8 @@ There are four camera views — back of car, cockpit, roof, and bird's-eye — a
 can switch between them at any time, including during a replay.
 
 In two-player mode the screen splits **top and bottom** — player 1 above, player 2
-below — and each half has its own camera, its own HUD and its own lighting.
+below — and each half has its own camera, its own HUD and its own lighting. Both
+halves are sized to the area genuinely visible on screen, so neither is clipped.
 
 ### Steering sensitivity
 
@@ -40,6 +41,20 @@ Set it **in the game**, on the same screen where you pick your driver. Five leve
 from *Very calm* to *Very sharp*; *Normal* is the default. Use the arrow keys to move
 onto a level and press Enter — the screen stays open so you can then pick your
 driver. Your choice is remembered for the next race.
+
+Each level changes more than the steering rate. It also sets how much extra grip the
+rear tyres get — so the car runs a little wide instead of snapping round — and how
+hard it fights to recover once it does start to slide.
+
+On **Normal and anything calmer, spinning takes a genuinely bad moment** rather than a
+small mistake. It is still possible, and it should be: a big shove from another car,
+or arriving somewhere far too fast, will still catch you out. It is just made much
+harder. *Sharp* and *Very sharp* hand that safety net back in exchange for a car that
+rotates on command, and *Very sharp* will bite.
+
+Measured, not guessed: driven by a simulated player mashing keys at random in
+traffic — far worse than anyone could really drive — *Normal* spins about a third as
+often as *Very sharp*, and driving it normally does not spin it at all.
 
 In two-player mode each player sets their own on their own screen, so one of you can
 run *Very calm* while the other runs *Sharp*.
@@ -54,15 +69,33 @@ levels actually do, they are `STEERING_LEVELS` in `src/physics/vehicle.js`.
 
 - **7 teams, 14 drivers**, exactly filling the 14-car grid. Whichever driver you
   pick is removed from the AI pool, so no AI car is ever your driver.
-- **1 circuit**: Alpine Ring (Austria) — 2.87 km, 9 corners, 51 m of elevation
-  change, 5 laps, about 4 minutes of racing.
+- **All 9 circuits**, ordered easiest to hardest:
+
+  | # | Circuit | Country | Length | Character |
+  |---|---|---|---|---|
+  | 1 | Alpine Ring | Austria | 2.9 km | Short, three heavy braking zones, big elevation |
+  | 2 | Velocita Park | Italy | 4.0 km | Enormous straights split by tight chicanes |
+  | 3 | Ardennes Forest | Belgium | 3.4 km | A steep uphill sweeper and a long flat-out climb |
+  | 4 | Catalan Circuit | Spain | 3.6 km | A long opening right, then a slow technical sector |
+  | 5 | Northampton Fields | England | 3.4 km | Flowing, fast and open |
+  | 6 | Lone Star Circuit | USA | 3.4 km | Blind uphill braking, esses, huge back straight |
+  | 7 | Suzuka Highlands | Japan | 3.6 km | Six linked esses; rhythm is everything |
+  | 8 | Ile Saint Circuit | Canada | 3.6 km | Stop-and-go, walls waiting at the last chicane |
+  | 9 | Harbour Streets | Monaco | 1.8 km | Narrow, walled, slower than anywhere else |
+- **Practice**: one lap with the circuit to yourself, no other cars. Best way to
+  learn a new circuit before racing it.
+- **Race length**: 5, 7 or 10 laps, chosen on the circuit screen. The longer races
+  include a compulsory pit stop — lap 6 of 7, or lap 5 of 10 — where the crew take
+  all four wheels off and put fresh ones on. Tyres lose a little grip as they age, so
+  the new set is worth the time the stop costs. The stop itself is driven for you.
 - **Realistic physics**: engine torque curve through an 8-speed gearbox, aerodynamic
   drag, downforce, tyre slip angles, weight transfer, and a friction circle. No
   boosts, no scripted drifting, no slow-motion.
 - **13 AI drivers** who follow a racing line, brake properly for corners, overtake,
   defend, occasionally overdrive a corner and spin, and recover afterwards.
 - **Marshals**: any car that beaches itself against a barrier is returned to the
-  track after a few seconds, so nobody is ever stranded for the rest of the race.
+  track after 1.82 seconds, so nobody is ever stranded. They only ever lift a car
+  that is genuinely stuck, never one that is merely going slowly.
 - **Slipstreaming** — tucking in behind another car really does reduce your drag.
   This is the honest way overtaking works, not a boost button.
 - **Full HUD**: speedometer, gear, rev bar, lap counter, position, running lap time,
@@ -78,11 +111,6 @@ levels actually do, they are `STEERING_LEVELS` in `src/physics/vehicle.js`.
 - **All sound synthesised in code** — engine note that tracks your rpm, tyre scrub,
   impacts, and a crowd that reacts. No music, as specified.
 
-### Still to come
-
-The other 8 circuits: Italy, Belgium, Spain, England, USA, Japan, Canada, Monaco.
-Everything needed to build them already exists — see below.
-
 ---
 
 ## Things you might want to change
@@ -92,7 +120,10 @@ change the number, save, and reload the browser page.
 
 | What | Where | Look for |
 |---|---|---|
-| Laps per race | `src/data/tracks.js` | `laps: 5` |
+| Race lengths and pit laps | `src/race/raceState.js` | `RACE_LENGTHS` |
+| How fast the marshals arrive | `src/race/raceState.js` | `STRANDED_SECONDS` |
+| How long a pit stop takes | `src/track/trackGeometry.js` | `stopSeconds` |
+| How fast tyres wear | `src/race/raceState.js` | `TYRE_WEAR_PER_LAP` |
 | How hard the AI push | `src/ai/aiDriver.js` | `basePace` |
 | How forgiving the car is | `src/physics/vehicle.js` | `ASSIST_PRESETS.forgiving` |
 | What the steering levels do | `src/physics/vehicle.js` | `STEERING_LEVELS` |
@@ -159,8 +190,12 @@ corners. Add an entry to `TRACKS` in `src/data/tracks.js`:
 - The corner angles must add up to `+360` (a clockwise lap) or `-360`
   (anticlockwise).
 - **You don't have to make the lap join up.** The builder solves that for you: it
-  nudges the straight lengths and corner radii by the smallest amount that closes
-  the loop exactly, and never touches your corner angles.
+  nudges the straight lengths, the corner radii, and — only if those are not enough —
+  the corner angles, by the smallest amount that closes the loop exactly. The angles
+  are held to their original total, so a clockwise lap stays a clockwise lap.
+- Chicanes and esses are easiest written as balanced pairs — `{ r: 34, a: 60 }`
+  followed by `{ r: 34, a: -60 }`. They cancel out, so you can drop one into a
+  straight without upsetting the total.
 
 Then check your work:
 
@@ -169,7 +204,15 @@ node tools/checkTracks.mjs
 ```
 
 It reports whether the lap closes, how long it is, the estimated lap time, and
-whether five laps clear the 3-minute minimum from the spec.
+whether five laps clear the 3-minute minimum from the spec — for every circuit at
+once. Then check that the AI can actually drive it, and that a full race runs
+cleanly:
+
+```
+node tools/checkAI.mjs japan
+node tools/simulateRace.mjs japan
+```
+
 
 ---
 
@@ -182,7 +225,9 @@ node tools/checkPhysics.mjs      Car behaviour vs published real F1 figures
 node tools/checkTracks.mjs       Circuit geometry, lap length, race duration
 node tools/checkAI.mjs           One AI car alone: lap times, spins, off-track time
 node tools/simulateRace.mjs      A full 14-car race, headlessly, in under a second
-node tools/smokeTest.mjs         21 checks over the browser-side code
+node tools/smokeTest.mjs         26 checks over the browser-side code
+node tools/checkPlayerFeel.mjs   How the car behaves on a keyboard, per steering level
+                                 (add "beginner" to drive it badly on purpose)
 node tools/traceAI.mjs           Frame-by-frame trace of one AI car, for debugging
 node tools/dumpTrack.mjs         A circuit section by section, against its speed profile
 ```

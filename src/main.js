@@ -21,7 +21,7 @@ import { GameAudio } from './audio/audio.js';
 import { driverName, teamName } from './data/teams.js';
 import * as Screens from './ui/screens.js';
 import { InputManager } from './input.js';
-import { computeViewports, isSideBySide } from './ui/layout.js';
+import { computeViewports, isSideBySide, viewportSize, onViewportChange } from './ui/layout.js';
 
 /* ============================== input ============================== */
 
@@ -54,7 +54,7 @@ class Game {
     this.state = 'menu';
     this.fpsSamples = [];
 
-    window.addEventListener('resize', () => this.resize());
+    onViewportChange(() => this.resize());
     this.resize();
 
     // Global toggles.
@@ -70,8 +70,14 @@ class Game {
   }
 
   resize() {
-    const w = window.innerWidth, h = window.innerHeight;
+    const { w, h } = viewportSize();
+    this.viewW = w; this.viewH = h;
     this.renderer.setSize(w, h, false);
+    // Pin BOTH canvases to the genuinely visible area. Left to the stylesheet they
+    // stretch to the layout viewport, which can be taller than what is on screen -
+    // and in a stacked split screen every lost pixel comes off player 2's half.
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
     this.overlay.width = Math.floor(w * Math.min(window.devicePixelRatio, 2));
     this.overlay.height = Math.floor(h * Math.min(window.devicePixelRatio, 2));
     this.overlay.style.width = w + 'px';
@@ -82,7 +88,8 @@ class Game {
 
   /** Viewport rectangles in CSS pixels, top-left origin (spec section 5). */
   computeViewports(count) {
-    return computeViewports(count, window.innerWidth, window.innerHeight);
+    const { w, h } = viewportSize();
+    return computeViewports(count, w, h);
   }
 
   /* ------------------------- screen flow -------------------------- */
@@ -96,13 +103,13 @@ class Game {
           const taken = players.map((p) => p.driverId);
           players.push(await Screens.showDriverSelect(i, taken, mode));
         }
-        const trackId = await Screens.showTrackSelect();
+        const { trackId, laps } = await Screens.showTrackSelect();
 
         Screens.showLoading('Building the circuit…');
         // Yield a frame so the loading screen actually paints.
         await new Promise((r) => setTimeout(r, 30));
 
-        await this.startRace(mode, players, trackId);
+        await this.startRace(mode, players, trackId, laps);
       } catch (err) {
         if (err && err.message === 'cancelled') continue; // Esc: go back a step
         console.error(err);
@@ -114,7 +121,7 @@ class Game {
 
   /* --------------------------- race setup ------------------------- */
 
-  async startRace(mode, players, trackId) {
+  async startRace(mode, players, trackId, laps) {
     this.teardownRace();
 
     const track = new Track(findTrack(trackId));
@@ -127,6 +134,7 @@ class Game {
 
     this.race = new RaceState(track, {
       mode,
+      laps,
       players,
       onEvent: (e) => this.onRaceEvent(e),
     });
@@ -159,10 +167,10 @@ class Game {
     this.clock.getDelta(); // discard the loading pause
 
     // Wait until the race is over and the player has chosen what to do next.
-    await this.raceLifecycle(mode, players, trackId);
+    await this.raceLifecycle(mode, players, trackId, laps);
   }
 
-  async raceLifecycle(mode, players, trackId) {
+  async raceLifecycle(mode, players, trackId, laps) {
     // Wait for the race to finish.
     await new Promise((resolve) => { this.onRaceComplete = resolve; });
 
@@ -178,7 +186,7 @@ class Game {
       if (action === 'again') {
         Screens.showLoading('Back to the grid…');
         await new Promise((r) => setTimeout(r, 30));
-        await this.startRace(mode, players, trackId);
+        await this.startRace(mode, players, trackId, laps);
         return;
       }
       this.teardownRace();
@@ -251,6 +259,18 @@ class Game {
         if (ev.type === 'SPIN_OFF') this.audio.cheer(0.25);
         break;
       }
+      case 'pitEntered':
+        if (e.car.isPlayer) this.hud?.addMessage('Pit lane - new tyres', 2.5);
+        break;
+      case 'pitStopBegin':
+        if (e.car.isPlayer) this.audio.cheer(0.3);
+        break;
+      case 'pitStopEnd':
+        if (e.car.isPlayer) {
+          this.hud?.addMessage('Fresh tyres - go!', 2);
+          this.audio.blip(760, 0.14, 0.16);
+        }
+        break;
       case 'recovered':
         if (e.car.isPlayer) {
           this.hud?.addMessage('Marshals returned you to the track', 3);
@@ -366,6 +386,7 @@ class Game {
       // rotating the wheel hubs by a positive angle points them the same way.
       model.setSteer(v.steer);
       model.roll(v.wheelSpin);
+      model.setWheelChange(car.wheelChange || 0);
     });
   }
 
@@ -406,7 +427,7 @@ class Game {
   render(followCars) {
     if (!this.scene) return;
     const vps = this.viewports || this.computeViewports(followCars.length || 1);
-    const h = window.innerHeight;
+    const h = this.viewH;
 
     this.renderer.setScissorTest(vps.length > 1);
     followCars.forEach((car, i) => {
@@ -453,8 +474,8 @@ class Game {
     // Split-screen divider, along whichever edge the two panes actually meet.
     if (vps.length > 1) {
       ctx.fillStyle = 'rgba(0,0,0,0.85)';
-      if (isSideBySide(vps)) ctx.fillRect(vps[1].x - 2, 0, 4, window.innerHeight);
-      else ctx.fillRect(0, vps[1].y - 2, window.innerWidth, 4);
+      if (isSideBySide(vps)) ctx.fillRect(vps[1].x - 2, 0, 4, this.viewH);
+      else ctx.fillRect(0, vps[1].y - 2, this.viewW, 4);
     }
 
     if (this.race.phase === PHASE.COUNTDOWN) this.drawStartLights(ctx);
@@ -463,14 +484,14 @@ class Game {
 
   /** Five red lights, then out - a standing start (spec section 5). */
   drawStartLights(ctx) {
-    const w = window.innerWidth;
+    const w = this.viewW;
     const lit = this.countdownLights(this.race.countdown);
     const n = 5;
     const r = Math.max(14, Math.min(30, w / 46));
     const gap = r * 2.9;
     const totalW = gap * (n - 1);
     const cx = w / 2 - totalW / 2;
-    const cy = Math.max(60, window.innerHeight * 0.13);
+    const cy = Math.max(60, this.viewH * 0.13);
 
     ctx.save();
     ctx.fillStyle = 'rgba(8,10,14,0.72)';
@@ -497,7 +518,7 @@ class Game {
   }
 
   drawReplayOverlay(ctx) {
-    const w = window.innerWidth, h = window.innerHeight;
+    const w = this.viewW, h = this.viewH;
     const replay = this.replay;
     if (!replay) return;
     const u = h / 1000;
@@ -556,7 +577,7 @@ class Game {
   }
 
   drawReplayEndCard(ctx) {
-    const w = window.innerWidth, h = window.innerHeight;
+    const w = this.viewW, h = this.viewH;
     const u = h / 1000;
     const results = this.race.results();
     const boxW = Math.min(w * 0.62, 700 * u);

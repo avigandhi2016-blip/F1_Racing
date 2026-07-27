@@ -146,6 +146,135 @@ function ribbon(track, fromOffset, toOffset, lift, uvRepeat, colorFn, liftOuter)
   return geo;
 }
 
+/**
+ * The pit lane: a paved strip between the kerb and the (pushed-out) barrier along
+ * the first straight, with a garage wall behind it and a marked box per team.
+ */
+function buildPitLane(track, group) {
+  const pit = track.pit;
+  const samples = track.samples;
+  const n = samples.length;
+
+  // Only the stretch the pit lane actually covers gets a surface.
+  const covers = (s) => track.pitStretchCovers(s.s);
+  const fade = (s) => (covers(s) ? 1 : 0);
+
+  const laneGeo = ribbon(
+    track,
+    (s) => -pit.innerEdge * fade(s) - (1 - fade(s)) * (s.width * 0.5 + 1.6),
+    (s) => -pit.outerEdge * fade(s) - (1 - fade(s)) * (s.width * 0.5 + 1.6),
+    -0.03,
+    1
+  );
+  const lane = new THREE.Mesh(laneGeo, new THREE.MeshStandardMaterial({
+    color: 0x53565c, roughness: 0.9,
+  }));
+  lane.name = 'pit-lane';
+  lane.receiveShadow = true;
+  group.add(lane);
+
+  // A white line down the middle of the lane, and the boxes themselves.
+  // Collapses to zero width outside the pit stretch, so it does not run a stray
+  // white line all the way around the circuit.
+  const lineGeo = ribbon(
+    track,
+    (s) => -pit.innerEdge - (covers(s) ? 0.2 : 0),
+    (s) => -pit.innerEdge - (covers(s) ? 0.5 : 0),
+    -0.02,
+    1
+  );
+  const pitLine = new THREE.Mesh(lineGeo, new THREE.MeshBasicMaterial({ color: 0xe8ecef }));
+  pitLine.name = 'pit-line';
+  group.add(pitLine);
+
+  // Garage wall behind the pits.
+  const wallPos = [], wallIdx = [], wallCol = [];
+  let v = 0;
+  for (let i = 0; i < n; i++) {
+    const s = samples[i], s2 = samples[(i + 1) % n];
+    if (!covers(s) || !covers(s2)) continue;
+    const off = -(pit.outerEdge + 1.0);
+    for (const smp of [s, s2]) {
+      const bx = smp.x + smp.nx * off, bz = smp.z + smp.nz * off;
+      wallPos.push(bx, smp.y, bz, bx, smp.y + 3.4, bz);
+      const light = Math.floor(smp.s / 12) % 2 === 0;
+      const c = light ? [0.72, 0.74, 0.77] : [0.55, 0.57, 0.60];
+      wallCol.push(c[0] * 0.6, c[1] * 0.6, c[2] * 0.6, c[0], c[1], c[2]);
+    }
+    wallIdx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+    v += 4;
+  }
+  if (wallIdx.length) {
+    const wallGeo = new THREE.BufferGeometry();
+    wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+    wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
+    wallGeo.setIndex(wallIdx);
+    wallGeo.computeVertexNormals();
+    const wall = new THREE.Mesh(wallGeo, new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.8, side: THREE.DoubleSide,
+    }));
+    wall.name = 'pit-garages';
+    group.add(wall);
+  }
+
+  // One marked box per car, spread along the lane.
+  for (let i = 0; i < 14; i++) {
+    const spot = track.pitPointAt(track.pitBoxFor(i));
+    const marker = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.0, 7),
+      new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0.45 })
+    );
+    marker.rotation.x = -Math.PI / 2;
+    marker.rotation.z = -Math.atan2(spot.sample.dx, spot.sample.dz);
+    marker.position.set(spot.x, spot.y + 0.02, spot.z);
+    marker.name = 'pit-box';
+    group.add(marker);
+  }
+
+  /* --- the crew, waiting at every box ---
+   * Instanced: 14 boxes with a crew each is 70 people, which would be far too many
+   * separate objects to draw. As instances it costs two draw calls in total. */
+  const spots = [
+    [-1.9, 1.6], [1.9, 1.6], [-1.9, -1.6], [1.9, -1.6], [0, 3.4],
+  ];
+  const count = 14 * spots.length;
+  const torsos = new THREE.InstancedMesh(
+    new THREE.CapsuleGeometry(0.22, 0.75, 4, 8),
+    new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.9 }),
+    count
+  );
+  const heads = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.16, 8, 6),
+    new THREE.MeshStandardMaterial({ color: 0xd8dce0, roughness: 0.5 }),
+    count
+  );
+  torsos.name = 'pit-crew';
+  heads.name = 'pit-crew';
+  torsos.castShadow = true;
+
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+  const axis = new THREE.Vector3(0, 1, 0);
+  let k = 0;
+  for (let b = 0; b < 14; b++) {
+    const spot = track.pitPointAt(track.pitBoxFor(b));
+    const smp = spot.sample;
+    const heading = Math.atan2(smp.dx, smp.dz);
+    for (const [across, along] of spots) {
+      const px = spot.x + smp.nx * across + smp.dx * along;
+      const pz = spot.z + smp.nz * across + smp.dz * along;
+      q.setFromAxisAngle(axis, heading + (across > 0 ? -Math.PI / 2 : Math.PI / 2));
+      m.compose(new THREE.Vector3(px, spot.y + 0.95, pz), q, one);
+      torsos.setMatrixAt(k, m);
+      m.compose(new THREE.Vector3(px, spot.y + 1.55, pz), q, one);
+      heads.setMatrixAt(k, m);
+      k++;
+    }
+  }
+  group.add(torsos, heads);
+}
+
 /** Terrain grid resolution and reach, in metres. Exported so tests can rebuild it. */
 export const TERRAIN_STEP = 7;
 export const TERRAIN_MARGIN = 260;
@@ -363,6 +492,9 @@ export function buildTrackMeshes(track, scene) {
     group.add(apron);
   }
 
+  /* --- pit lane --- */
+  if (track.pit) buildPitLane(track, group);
+
   /* --- terrain --- */
   group.add(buildTerrain(track, scenery));
 
@@ -373,7 +505,8 @@ export function buildTrackMeshes(track, scene) {
     const pos = [], idx = [], col = [];
     for (let i = 0; i <= n; i++) {
       const s = samples[i % n];
-      const off = side * (s.width * 0.5 + barrierOffset);
+      // Per-sample, because the barrier is pushed out to make room for the pit lane.
+      const off = side * (s.width * 0.5 + (s.barrier ?? barrierOffset));
       const bx = s.x + s.nx * off, bz = s.z + s.nz * off;
       pos.push(bx, s.y - 0.1, bz);
       pos.push(bx, s.y + barrierHeight, bz);
@@ -483,6 +616,7 @@ export function buildTrackMeshes(track, scene) {
     const crownMat = new THREE.MeshStandardMaterial({ color: scenery.hills || '#33562b', roughness: 1 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
     const crowns = new THREE.InstancedMesh(crownGeo, crownMat, count);
+    trunks.name = 'tree'; crowns.name = 'tree';
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const scl = new THREE.Vector3();

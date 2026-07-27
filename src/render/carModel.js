@@ -294,6 +294,23 @@ export function buildCar(team, driver) {
     roll(rotation) {
       for (const w of wheels) w.spin.rotation.x = rotation;
     },
+    /**
+     * Tyre change, 0 = wheels on, 1 = wheels off.
+     * The car lifts on its jacks and all four wheels come straight off sideways,
+     * which is exactly how a real stop looks from the outside.
+     */
+    setWheelChange(t) {
+      const lift = t * 0.16;
+      group.position.y += 0;                 // (world Y is set by the caller)
+      body.position.y = lift;
+      helmet.position.y = 0.70 + lift;
+      for (const w of wheels) {
+        const side = Math.sign(w.hub.position.x) || 1;
+        w.hub.position.x = side * (HALF_TRACK + t * 0.75);
+        w.hub.position.y = WHEEL_R + lift * 0.5;
+        w.spin.rotation.z = t * 0.35 * side; // tipped as it is pulled clear
+      }
+    },
     dispose() {
       bodyGeo.dispose();
       helmet.material.map?.dispose();

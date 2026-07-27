@@ -103,6 +103,7 @@ export class Hud {
     this.drawMinimap(ctx, rect, s, car, race);
     this.drawNearby(ctx, rect, s, car, race);
     this.drawTopSpeed(ctx, rect, s);
+    this.drawPit(ctx, rect, s, car, race);
     this.drawMessages(ctx, rect, s);
     this.drawCornerLabels(ctx, rect, s, state);
 
@@ -419,6 +420,59 @@ export class Hud {
     ctx.globalAlpha = 1;
   }
 
+  /**
+   * Pit stop: a warning on the lap before, then the stop itself with a countdown,
+   * plus how worn the tyres are once a stop is part of the race.
+   */
+  drawPit(ctx, rect, s, car, race) {
+    if (race.pitLap === null || race.pitLap === undefined) return;
+    const cx = rect.w * 0.5;
+    ctx.textAlign = 'center';
+
+    if (car.pitState === 'stopped') {
+      const left = Math.max(0, car.pitTimer);
+      ctx.fillStyle = 'rgba(8,10,14,0.8)';
+      ctx.beginPath();
+      ctx.roundRect(cx - s(150), rect.h * 0.30, s(300), s(96), s(10));
+      ctx.fill();
+      ctx.font = `800 ${s(30)}px ${FONT}`;
+      ctx.fillStyle = '#ffd34d';
+      ctx.fillText('PIT STOP', cx, rect.h * 0.30 + s(34));
+      ctx.font = `700 ${s(38)}px ${FONT}`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(left.toFixed(1) + 's', cx, rect.h * 0.30 + s(74));
+      return;
+    }
+
+    if (car.pitState) {
+      ctx.font = `700 ${s(22)}px ${FONT}`;
+      ctx.fillStyle = '#ffd34d';
+      ctx.fillText('PIT LANE', cx, rect.h * 0.30);
+      return;
+    }
+
+    // Coming up: warn on the lap before, and again on the lap itself.
+    const lapNow = car.started ? car.lapsCompleted + 1 : 1;
+    if (!car.hasPitted && lapNow >= race.pitLap - 1 && lapNow <= race.pitLap) {
+      ctx.font = `700 ${s(20)}px ${FONT}`;
+      ctx.fillStyle = lapNow === race.pitLap ? '#ff9d4d' : 'rgba(255,211,77,0.85)';
+      ctx.fillText(lapNow === race.pitLap ? 'PITTING THIS LAP' : `PIT ON LAP ${race.pitLap}`,
+        cx, rect.h * 0.30);
+    }
+
+    // Tyre condition, next to the lap counter.
+    const wear = Math.max(0, Math.min(1, car.tyreAge / 9));
+    const bx = s(26), by = rect.h - s(96), bw = s(96), bh = s(7);
+    ctx.textAlign = 'left';
+    ctx.font = `600 ${s(13)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('TYRES', bx, by - s(9));
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = wear > 0.75 ? '#ff6b4d' : (wear > 0.45 ? '#ffd34d' : '#8ef08e');
+    ctx.fillRect(bx, by, bw * (1 - wear), bh);
+  }
+
   drawMessages(ctx, rect, s) {
     ctx.textAlign = 'center';
     let y = rect.h * 0.36;
@@ -439,7 +493,9 @@ export class Hud {
   drawCornerLabels(ctx, rect, s, state) {
     const { car } = state;
     const x = s(24);
-    const y = rect.h - s(28);
+    // Kept clear of the very bottom edge: this is the lowest thing on the screen, and
+    // in a split screen it sits right on the join.
+    const y = rect.h - s(42);
     ctx.textAlign = 'left';
 
     ctx.fillStyle = car.team.primary;

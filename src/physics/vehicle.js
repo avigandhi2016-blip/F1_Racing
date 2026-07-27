@@ -65,6 +65,7 @@ export const CAR = {
 
 export const SURFACE_GRIP = {
   asphalt: 1.0,
+  pit: 1.0,     // the pit lane is paved like the track
   kerb: 0.86,
   grass: 0.44,
 };
@@ -79,6 +80,7 @@ export const SURFACE_GRIP = {
  */
 export const SURFACE_DRAG = {
   asphalt: 0,
+  pit: 0,
   kerb: 350,
   grass: 1800,
 };
@@ -113,18 +115,48 @@ export const PLAYER_ASSIST = {
 };
 
 /**
- * The steering sensitivity settings offered on the driver-select screen.
+ * The steering settings offered on the driver-select screen.
  *
- * Each step raises both how fast the wheel winds on and how much total lock is
- * available. "Very sharp" hands over the car's full steering response - the same
- * the AI uses - which is quick but darts about on a keyboard.
+ * Each level sets how the car handles as a whole, not just the steering rate:
+ *   steerRate/steerScale  how quickly and how far the wheel turns
+ *   stability             how hard the car resists stepping out and spinning
+ *   traction              how much of the spare grip the engine may use
+ *
+ * Stability is the one that decides whether the car is drivable on a keyboard,
+ * because keys cannot be feathered. Everything up to and including "Normal" is set so
+ * that spinning takes a genuinely bad moment rather than a small mistake - it is
+ * still possible, just much harder. The sharper settings hand that back in exchange
+ * for a car that rotates on command.
  */
 export const STEERING_LEVELS = [
-  { id: 'very-calm', name: 'Very calm', blurb: 'Easiest to keep straight', steerRate: 0.85, steerReturnRate: 2.4, steerScale: 0.62 },
-  { id: 'calm', name: 'Calm', blurb: 'Gentle and forgiving', steerRate: 1.15, steerReturnRate: 2.8, steerScale: 0.72 },
-  { id: 'normal', name: 'Normal', blurb: 'Balanced - a good place to start', steerRate: 1.50, steerReturnRate: 3.2, steerScale: 0.82 },
-  { id: 'sharp', name: 'Sharp', blurb: 'Reacts quickly, needs care', steerRate: 2.20, steerReturnRate: 4.0, steerScale: 0.91 },
-  { id: 'very-sharp', name: 'Very sharp', blurb: 'Full response, twitchy', steerRate: 3.40, steerReturnRate: 5.0, steerScale: 1.0 },
+  // steerSpeed: how much of the car's speed-related loss of steering lock is kept.
+  //   Lower = more lock still available at racing speed = the car turns more readily.
+  // rearGrip:  extra grip at the rear, so it understeers instead of snapping round.
+  {
+    id: 'very-calm', name: 'Very calm', blurb: 'Turns easily, very hard to spin',
+    steerRate: 1.90, steerReturnRate: 3.8, steerScale: 1.00, steerSpeed: 0.52,
+    stability: 1.65, rearGrip: 1.42, traction: 0.80,
+  },
+  {
+    id: 'calm', name: 'Calm', blurb: 'Very forgiving',
+    steerRate: 2.10, steerReturnRate: 4.0, steerScale: 1.00, steerSpeed: 0.58,
+    stability: 1.55, rearGrip: 1.38, traction: 0.85,
+  },
+  {
+    id: 'normal', name: 'Normal', blurb: 'Easy to turn, very hard to spin - start here',
+    steerRate: 2.30, steerReturnRate: 4.2, steerScale: 1.00, steerSpeed: 0.62,
+    stability: 1.45, rearGrip: 1.35, traction: 0.90,
+  },
+  {
+    id: 'sharp', name: 'Sharp', blurb: 'Rotates quickly, needs care',
+    steerRate: 2.90, steerReturnRate: 4.6, steerScale: 1.00, steerSpeed: 0.88,
+    stability: 0.55, rearGrip: 1.06, traction: 0.95,
+  },
+  {
+    id: 'very-sharp', name: 'Very sharp', blurb: 'No safety net, will bite',
+    steerRate: 3.40, steerReturnRate: 5.0, steerScale: 1.00, steerSpeed: 1.00,
+    stability: 0.15, rearGrip: 1.00, traction: 1.00,
+  },
 ];
 
 export const DEFAULT_STEERING_LEVEL = 'normal';
@@ -138,6 +170,10 @@ export function playerAssist(levelId = DEFAULT_STEERING_LEVEL) {
     steerRate: level.steerRate,
     steerReturnRate: level.steerReturnRate,
     steerScale: level.steerScale,
+    steerSpeedSensitivity: level.steerSpeed,
+    stabilityControl: level.stability,
+    rearGrip: level.rearGrip,
+    tractionControl: level.traction,
   };
 }
 
@@ -228,10 +264,12 @@ export class Vehicle {
 
     /* ---- steering: rate limited, and less lock the faster you go ---- */
     const speed = Math.max(0, this.u);
-    const speedFactor = 1 / (1 + speed * speed * C.speedSensitivity); // lots of lock parking, little at 300
+    const speedFalloff = C.speedSensitivity * (this.assist.steerSpeedSensitivity ?? 1);
+    const speedFactor = 1 / (1 + speed * speed * speedFalloff); // lots of lock parking, less at 300
     const assistFactor = 1 - this.assist.steerAssist * 0.35 * Math.min(1, speed / 60);
     const maxSteer = C.maxSteerAngle * (this.assist.steerScale ?? 1)
       * (C.minSteerFraction + (1 - C.minSteerFraction) * speedFactor) * assistFactor;
+    this.maxSteerNow = maxSteer;   // exposed so tools can reason about steering input
     const targetSteer = Math.max(-1, Math.min(1, input.steer)) * maxSteer;
     // How fast this particular driver can wind the wheel - a keyboard player is
     // rate-limited far more than the car itself, which is what stops it darting.
@@ -259,6 +297,11 @@ export class Vehicle {
     Fzr = Math.max(400, Fzr);
 
     const mu = C.gripPeak * grip * (0.97 + 0.03 * this.skill);
+    /* Rear grip bias. Giving the rear tyres more grip than the fronts makes the car
+     * understeer at the limit - it runs a little wide instead of snapping round. That
+     * is the single most effective way to make a car safe for someone who cannot
+     * feather a keyboard, and it is exactly how road cars are set up. */
+    const muRear = mu * (this.assist.rearGrip ?? 1);
 
     /* ---- tyre slip angles ----
      * Worked out before the engine so traction control knows how much grip the rear
@@ -306,7 +349,7 @@ export class Vehicle {
      * Without traction control the tyres simply break away, and a spinning tyre
      * gives less grip than a gripping one, which is why the raw car is slower off
      * the line - exactly as in reality.                                            */
-    const rearGripMax = mu * Fzr;
+    const rearGripMax = muRear * Fzr;
     const rearLateralUse = Math.min(Math.abs(Fyr), rearGripMax);
     const tc = this.assist.tractionControl;
     // Floored at a quarter of rear grip: at the cornering limit the circle leaves
@@ -358,7 +401,7 @@ export class Vehicle {
     if (this.u < -0.5 && throttle > 0) brakeForce = Math.max(brakeForce, throttle * 12000);
     // Brakes are limited by grip, not just by caliper force: heavy at speed where
     // downforce presses the car down, much weaker as it slows and the wings stop working.
-    const longGripMax = mu * (Fzf + Fzr);
+    const longGripMax = mu * Fzf + muRear * Fzr;
     if (brakeForce > longGripMax) brakeForce = longGripMax;
 
     // Friction circle: longitudinal demand eats into cornering grip.
@@ -380,11 +423,41 @@ export class Vehicle {
     // wide is understeer, and backing off the throttle for that just loses time.
     this.rearSlip = Math.min(1, Math.max(1 - fyrSat, this.wheelspin));
 
-    /* ---- stability control: a gentle yaw damper, like a real car's ESC ---- */
+    /* ---- stability control ----
+     * A real car's ESC, and the single thing that makes this drivable on a keyboard.
+     * Keys are all-or-nothing: a player holds full lock through a corner and cannot
+     * feather it, so the rear steps out and there is no way to catch it.
+     *
+     * Two parts:
+     *   1. a yaw damper pulling the car's rotation toward the rate the steering is
+     *      actually asking for, capped at what the tyres could physically deliver;
+     *   2. a limit on how far sideways the car may travel before help arrives, which
+     *      is the difference between a slide you can catch and a spin you cannot.
+     *
+     * The gains are large on purpose. The previous version applied a few hundred
+     * newton-metres against tyre yaw moments of twenty thousand, so it did nothing.
+     */
     let yawAssist = 0;
-    if (this.assist.stabilityControl > 0) {
-      const desiredR = (this.steer * speed) / C.wheelbase;
-      yawAssist = -(this.r - desiredR) * this.assist.stabilityControl * C.yawInertia * 1.6;
+    let slideAssist = 0;
+    const sc = this.assist.stabilityControl;
+    if (sc > 0) {
+      // The most yaw rate the tyres could possibly sustain at this speed.
+      const gripAccel = mu * (GRAVITY + downforce / C.mass);
+      const maxYaw = gripAccel / Math.max(6, speed);
+      let desiredR = (this.steer * speed) / C.wheelbase;
+      desiredR = Math.max(-maxYaw, Math.min(maxYaw, desiredR));
+
+      yawAssist = -(this.r - desiredR) * sc * C.yawInertia * 9;
+
+      const slide = Math.atan2(this.v, Math.max(2, Math.abs(this.u)));
+      const allowed = 0.16 - Math.min(1, sc) * 0.06;   // more help = less sideways allowed
+      if (Math.abs(slide) > allowed && speed > 4) {
+        const excess = Math.abs(slide) - allowed;
+        // Bounded by what the tyres themselves could do, rather than a flat number,
+        // so the correction scales with grip and never conjures force out of nothing.
+        const ceiling = 0.45 * (mu * Fzf + muRear * Fzr) * Math.min(1.6, sc);
+        slideAssist = -Math.sign(this.v) * Math.min(1, excess * 3) * ceiling;
+      }
     }
 
     /* ---- equations of motion in the body frame ---- */
@@ -397,7 +470,7 @@ export class Vehicle {
       - dir * (drag + rollDrag + brakeForce)
       - Fyf * Math.sin(this.steer);
 
-    const Fy = Fyf * Math.cos(this.steer) + Fyr;
+    const Fy = Fyf * Math.cos(this.steer) + Fyr + slideAssist;
     const Mz = C.cgToFront * Fyf * Math.cos(this.steer) - C.cgToRear * Fyr + yawAssist;
 
     const ax = Fx / C.mass + this.v * this.r;
@@ -417,6 +490,35 @@ export class Vehicle {
     }
     // Yaw damping keeps the model stable at the big timesteps a browser can hit.
     this.r *= 1 - Math.min(0.4, 1.6 * dt);
+
+    /* ---- spin recovery ----
+     * The backstop behind the calm settings. Everything above works through forces on
+     * the tyres, and those can be overwhelmed - by a shove from another car, by
+     * dropping two wheels onto the grass where there is a third of the grip, by
+     * clipping a barrier. This pulls a big slide back toward the limit directly.
+     *
+     * Deliberately a strong pull rather than a hard clamp. A really bad moment can
+     * still get away from you and spin the car - it should - it is just made a great
+     * deal harder to reach. It does nothing at all in normal driving: at "Normal" it
+     * only wakes up past about 30 degrees of slide, which is already a big, obvious
+     * slide. Below stability 1.0 - Sharp and Very sharp - it is off entirely.
+     */
+    if (sc >= 1.0 && speed > 5) {
+      const maxSlide = 0.78 - Math.min(1.6, sc) * 0.22;   // ~30 deg at Normal
+      const slide = Math.atan2(this.v, Math.max(2, Math.abs(this.u)));
+      if (Math.abs(slide) > maxSlide) {
+        const allowed = Math.tan(maxSlide) * Math.abs(this.u);
+        const target = Math.sign(this.v) * allowed;
+        this.v += (target - this.v) * Math.min(1, dt * 3.2);
+      }
+      // Likewise the spin rate: pulled back toward what the corner could require,
+      // firmly, but not so hard that a real moment cannot beat it.
+      const gripAccel = mu * (GRAVITY + downforce / C.mass);
+      const yawCeiling = (gripAccel / Math.max(6, speed)) * 1.9;
+      if (Math.abs(this.r) > yawCeiling) {
+        this.r += (Math.sign(this.r) * yawCeiling - this.r) * Math.min(1, dt * 3.2);
+      }
+    }
 
     /* ---- integrate into the world ---- */
     this.yaw += this.r * dt;

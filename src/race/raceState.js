@@ -13,9 +13,49 @@ export const PHYSICS_DT = 1 / 120;
 const SNAPSHOT_HZ = 20;
 /** Floats per car per snapshot: x, y, z, yaw, speed, steer, rpm, position, laps. */
 export const SNAPSHOT_STRIDE = 9;
-/** A car covering less than this distance in this long is treated as beached. */
-const STRANDED_SECONDS = 8;
-const STRANDED_DISTANCE = 40;
+/**
+ * How quickly the marshals step in. A car that has covered less than
+ * STRANDED_DISTANCE in STRANDED_SECONDS, and is off the road or facing the wrong
+ * way, gets lifted back onto the track.
+ *
+ * The distance has to match the time: a car crawling through a slow corner at 16 km/h
+ * still covers 8 m in 1.82 s, so genuinely slow driving does not trip it - only
+ * actually being stuck does.
+ */
+const STRANDED_SECONDS = 1.82;
+const STRANDED_DISTANCE = 8;
+
+/**
+ * Race length options, and which lap the compulsory tyre change falls on.
+ *
+ * A short race has no stop. The longer ones do, and the lap is chosen so there is
+ * real racing on both sides of it.
+ */
+export const RACE_LENGTHS = [
+  {
+    laps: 1, pitLap: null, practice: true,
+    name: 'Practice', blurb: 'One lap on your own, no other cars',
+  },
+  { laps: 5, pitLap: null, name: '5 laps', blurb: 'Short - no pit stop' },
+  { laps: 7, pitLap: 6, name: '7 laps', blurb: 'Pit stop on lap 6' },
+  { laps: 10, pitLap: 5, name: '10 laps', blurb: 'Pit stop on lap 5' },
+];
+
+export const DEFAULT_RACE_LENGTH = 5;
+
+export function raceLengthFor(laps) {
+  return RACE_LENGTHS.find((r) => r.laps === laps) || RACE_LENGTHS[0];
+}
+
+/** How much grip a set of tyres loses over its life, and how quickly. */
+const TYRE_WEAR_PER_LAP = 0.016;   // 1.6% of grip a lap
+const TYRE_WEAR_FLOOR = 0.90;      // never worse than 10% down
+
+export const PIT = {
+  ENTERING: 'entering',
+  STOPPED: 'stopped',
+  LEAVING: 'leaving',
+};
 
 export const EVENT = {
   SPIN_OFF: 'SPIN_OFF',
@@ -79,11 +119,21 @@ function makeEntry(index, entry, isPlayer, playerIndex, steering) {
     finishTime: null,
     retired: false,
 
+    // pit stops and tyres
+    pitState: null,       // null | 'entering' | 'stopped' | 'leaving'
+    pitTimer: 0,
+    hasPitted: false,
+    pitStops: 0,
+    pitTimeLost: 0,
+    wheelChange: 0,       // 0..1, drives the wheels-off-wheels-on animation
+    tyreAge: 0,           // laps on this set
+
     // transient
     wasSpinning: false,
     battleTimer: new Map(),
     lastCollision: 0,
     progressMark: 0,
+    distanceMark: 0,
     progressMarkTime: 0,
   };
 }
@@ -96,7 +146,12 @@ export class RaceState {
   constructor(track, options) {
     this.track = track;
     this.mode = options.mode;
-    this.laps = track.laps;
+    const length = raceLengthFor(options.laps ?? track.laps ?? DEFAULT_RACE_LENGTH);
+    this.laps = length.laps;
+    // The lap on which every car must change tyres, or null for a short race.
+    this.pitLap = length.pitLap;
+    // Practice: one lap with the circuit to yourself, for learning it.
+    this.practice = !!length.practice;
     this.onEvent = options.onEvent || (() => {});
 
     this.time = 0;
@@ -119,9 +174,12 @@ export class RaceState {
     playerEntries.forEach((e, i) => {
       this.cars.push(makeEntry(this.cars.length, e, true, i, options.players[i].steering));
     });
-    aiEntries.forEach((e) => {
-      this.cars.push(makeEntry(this.cars.length, e, false, -1));
-    });
+    // In practice you have the circuit to yourself, so the AI field is left out.
+    if (!this.practice) {
+      aiEntries.forEach((e) => {
+        this.cars.push(makeEntry(this.cars.length, e, false, -1));
+      });
+    }
     this.players = this.cars.filter((c) => c.isPlayer);
 
     this.assignGrid();
@@ -145,9 +203,14 @@ export class RaceState {
       return rate(b) - rate(a);
     });
 
-    // Players get randomised slots in the top two thirds of the grid.
+    // Players get randomised slots in the top two thirds of the grid. The bounds
+    // matter for a small field: practice has a single car, and asking for a slot
+    // outside the grid leaves a hole in it.
     const playerSlots = [];
-    const usable = Math.max(2, Math.floor(order.length * 0.66));
+    const usable = Math.max(
+      this.players.length,
+      Math.min(order.length, Math.floor(order.length * 0.66))
+    );
     while (playerSlots.length < this.players.length) {
       const slot = Math.floor(Math.random() * usable);
       if (!playerSlots.includes(slot)) playerSlots.push(slot);
@@ -212,6 +275,7 @@ export class RaceState {
         for (const car of this.cars) {
           car.lapStart = 0;
           car.progressMark = car.progress;
+          car.distanceMark = car.distance;
           car.progressMarkTime = 0;
         }
       }
@@ -227,11 +291,16 @@ export class RaceState {
       const v = car.vehicle;
       let input;
 
+      const pitInput = racing ? this.updatePit(car, dt) : null;
+
       if (!racing) {
         // Held on the grid. A player may rev the engine but cannot creep forward
         // or roll back down the hill before the lights go out.
         const rev = car.isPlayer ? (playerInputs[car.playerIndex]?.throttle || 0) : 0;
         input = { throttle: rev, brake: 1, steer: 0, handbrake: true };
+      } else if (pitInput) {
+        // The stop is driven for the player as well as the AI.
+        input = pitInput;
       } else if (car.finished) {
         // Slow down on the cool-down lap rather than vanishing.
         input = car.ai
@@ -244,15 +313,22 @@ export class RaceState {
         input = car.ai.update(dt, this.cars, this);
       }
 
-      const grip = SURFACE_GRIP[car.loc.surface] ?? 1;
-      const drag = SURFACE_DRAG[car.loc.surface] ?? 0;
+      // Worn tyres give a little less grip - which is what makes a fresh set worth
+      // the time the stop costs.
+      const tyreGrip = Math.max(TYRE_WEAR_FLOOR, 1 - car.tyreAge * TYRE_WEAR_PER_LAP);
+      // In the pit lane the surface is paved, wherever the car happens to be sitting.
+      const surface = car.pitState ? 'pit' : car.loc.surface;
+      const grip = (SURFACE_GRIP[surface] ?? 1) * tyreGrip;
+      const drag = SURFACE_DRAG[surface] ?? 0;
       v.step(dt, input, grip, car.loc.grade, drag, car.dragScale ?? 1);
       v.y = car.loc.height;
     }
 
     /* ---- contact ---- */
     this.resolveCarContacts();
-    for (const car of this.cars) this.resolveBarrier(car);
+    // A car in the pit lane is outside the normal track edge on purpose, so the
+    // barrier check would shove it straight back onto the circuit.
+    for (const car of this.cars) if (!car.pitState) this.resolveBarrier(car);
 
     /* ---- track position, laps, stats ---- */
     for (const car of this.cars) {
@@ -315,6 +391,7 @@ export class RaceState {
         if (car.bestLap === null || lapTime < car.bestLap) car.bestLap = lapTime;
         car.lapStart = this.time;
         car.lapsCompleted++;
+        car.tyreAge++;
 
         if (car.lapsCompleted >= this.laps) {
           car.finished = true;
@@ -426,6 +503,118 @@ export class RaceState {
     }
   }
 
+  /* ------------------------------ pit stops ------------------------------- */
+
+  /** Is this car due in the pits on the lap it is currently running? */
+  isPitLapFor(car) {
+    return this.pitLap !== null && !car.hasPitted && !car.finished
+      && car.started && car.lapsCompleted + 1 === this.pitLap;
+  }
+
+  /**
+   * Drives a car through its pit stop, and returns the controls to use this step.
+   * Returns null if the car is not in the pits.
+   *
+   * The whole stop is driven for you - by design. Threading a pit lane and stopping
+   * on a mark is a fiddly thing to ask of four keyboard keys, and the point of the
+   * stop is to watch the crew work, not to park accurately.
+   */
+  updatePit(car, dt) {
+    const pit = this.track.pit;
+    if (!pit) return null;
+    const v = car.vehicle;
+    const s = car.loc.s;
+
+    // Peel into the lane just after the start line, on the lap the stop is due.
+    if (!car.pitState && this.isPitLapFor(car)) {
+      const past = this.track.deltaS(pit.entryS, s);
+      if (past >= 0 && past < 120) {
+        car.pitState = PIT.ENTERING;
+        this.onEvent({ type: 'pitEntered', car });
+      }
+    }
+    if (!car.pitState) return null;
+
+    // How far to this car's OWN box, measured along the lap.
+    const boxS = this.track.pitBoxFor(car.index);
+    const toBox = this.track.deltaS(s, boxS);
+
+    if (car.pitState === PIT.ENTERING) {
+      if (toBox <= 2.5 && v.speed < 6) {
+        car.pitState = PIT.STOPPED;
+        car.pitTimer = pit.stopSeconds;
+        car.pitBoxPose = this.track.pitPointAt(boxS);
+        this.onEvent({ type: 'pitStopBegin', car });
+      }
+      // Slow to a stop on the mark: never faster than the pit limit, and easing off
+      // as the box approaches.
+      const target = Math.max(0, Math.min(pit.speedLimit, toBox * 0.5));
+      return this.pitControls(car, target, pit.lateral);
+    }
+
+    if (car.pitState === PIT.STOPPED) {
+      car.pitTimer -= dt;
+      // Ease into the box exactly, so the car sits square on its mark with the crew
+      // around it rather than wherever it happened to come to rest.
+      const pose = car.pitBoxPose;
+      if (pose) {
+        const blend = Math.min(1, dt * 6);
+        v.x += (pose.x - v.x) * blend;
+        v.z += (pose.z - v.z) * blend;
+        const want = Math.atan2(pose.sample.dx, pose.sample.dz);
+        let d = want - v.yaw;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        v.yaw += d * blend;
+      }
+      // Wheels come off over the first third, go back on over the last third.
+      const done = 1 - Math.max(0, car.pitTimer) / pit.stopSeconds;
+      car.wheelChange = Math.min(1, Math.max(0, (0.5 - Math.abs(done - 0.5)) * 3));
+      car.pitTimeLost += dt;
+      if (car.pitTimer <= 0) {
+        car.pitState = PIT.LEAVING;
+        car.hasPitted = true;
+        car.pitStops++;
+        car.tyreAge = 0;              // fresh set
+        car.wheelChange = 0;
+        this.onEvent({ type: 'pitStopEnd', car });
+      }
+      return { throttle: 0, brake: 1, steer: 0, handbrake: true };
+    }
+
+    // Leaving: run down the lane to the exit, then rejoin the track.
+    const toExit = this.track.deltaS(s, pit.exitS);
+    if (toExit <= 2 || toExit > this.track.length * 0.5) {
+      car.pitState = null;
+      car.wheelChange = 0;
+      this.onEvent({ type: 'pitExited', car });
+      return null;
+    }
+    return this.pitControls(car, pit.speedLimit, pit.lateral);
+  }
+
+  /** Steers toward a lateral offset at a target speed - used all through the stop. */
+  pitControls(car, targetSpeed, lateral) {
+    const v = car.vehicle;
+    const lookahead = Math.max(8, Math.min(30, 6 + v.speed * 0.7));
+    const smp = this.track.sampleAtS(car.loc.s + lookahead);
+    const aimX = smp.x + smp.nx * lateral;
+    const aimZ = smp.z + smp.nz * lateral;
+
+    const dx = aimX - v.x, dz = aimZ - v.z;
+    const sinY = Math.sin(v.yaw), cosY = Math.cos(v.yaw);
+    const localX = dx * cosY - dz * sinY;
+    const localZ = dx * sinY + dz * cosY;
+    const steer = Math.max(-1, Math.min(1, Math.atan2(localX, Math.max(2, localZ)) * 1.6));
+
+    const err = targetSpeed - v.speed;
+    return {
+      steer,
+      throttle: err > 0 ? Math.min(1, 0.2 + err * 0.35) : 0,
+      brake: err < -0.5 ? Math.min(1, -err * 0.30) : 0,
+    };
+  }
+
   /**
    * Marshals. A car that has beached itself - pinned against a barrier, or spun to a
    * halt in the gravel - is returned to the track facing the right way, exactly as it
@@ -433,19 +622,33 @@ export class RaceState {
    * scraping along a wall for the rest of the afternoon, several laps down.
    */
   checkStranded(car, dt) {
-    if (car.finished || car.retired) return;
+    if (car.finished || car.retired || car.pitState) return;
     const v = car.vehicle;
 
-    // Judged on PROGRESS ALONG THE TRACK, not on speed. A car scraping down a barrier
-    // keeps lurching forward and stopping, so a zero-speed timer never accumulates,
-    // yet it is going nowhere.
-    if (car.progress - car.progressMark > STRANDED_DISTANCE) {
+    /* Judged on movement, not on speed. A car scraping down a barrier keeps lurching
+     * forward and stopping, so a zero-speed timer never accumulates, yet it is going
+     * nowhere.
+     *
+     * Two measures, and EITHER one counts as having moved:
+     *   - progress along the lap, which is what actually matters in a race;
+     *   - distance travelled through the world, which is the safety net. Inside a
+     *     tight hairpin the nearest centreline point can flip to the other leg of the
+     *     corner, so lap progress jumps about; without this second measure cars were
+     *     being lifted out of hairpins mid-corner at 36 km/h.
+     */
+    const movedAlongLap = car.progress - car.progressMark;
+    const movedThroughWorld = car.distance - car.distanceMark;
+    if (movedAlongLap > STRANDED_DISTANCE || movedThroughWorld > STRANDED_DISTANCE * 1.5) {
       car.progressMark = car.progress;
+      car.distanceMark = car.distance;
       car.progressMarkTime = this.time;
       return;
     }
     if (this.time - car.progressMarkTime < STRANDED_SECONDS) return;
 
+    // Captured before the reset, so listeners can see what was actually wrong.
+    const speedBefore = v.speedKmh;
+    const surfaceBefore = car.loc.surface;
     const trackDir = Math.atan2(car.loc.sample.dx, car.loc.sample.dz);
     let headingError = v.yaw - trackDir;
     while (headingError > Math.PI) headingError -= Math.PI * 2;
@@ -470,8 +673,9 @@ export class RaceState {
     car.loc = this.track.locate(v.x, v.z);
     car.prevS = car.loc.s;
     car.progressMark = car.progress;
+    car.distanceMark = car.distance;
     car.progressMarkTime = this.time;
-    this.onEvent({ type: 'recovered', car });
+    this.onEvent({ type: 'recovered', car, speedBefore, surfaceBefore });
   }
 
   /* --------------------------- contact ------------------------------ */
@@ -509,9 +713,14 @@ export class RaceState {
         }
         if (bestOverlap <= 0) continue;
 
-        // Push them apart.
-        a.x -= bnx * bestOverlap * 0.5; a.z -= bnz * bestOverlap * 0.5;
-        b.x += bnx * bestOverlap * 0.5; b.z += bnz * bestOverlap * 0.5;
+        // Push them apart. A car stopped in its pit box is treated as immovable, so
+        // it cannot be shunted off its mark mid-tyre-change.
+        const aFixed = cars[i].pitState === PIT.STOPPED;
+        const bFixed = cars[j].pitState === PIT.STOPPED;
+        const aShare = aFixed ? 0 : (bFixed ? 1 : 0.5);
+        const bShare = bFixed ? 0 : (aFixed ? 1 : 0.5);
+        a.x -= bnx * bestOverlap * aShare; a.z -= bnz * bestOverlap * aShare;
+        b.x += bnx * bestOverlap * bShare; b.z += bnz * bestOverlap * bShare;
 
         // Exchange the closing part of their velocities (equal masses).
         const av = worldVel(a), bv = worldVel(b);
