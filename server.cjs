@@ -46,15 +46,47 @@ const server = http.createServer((req, res) => {
   });
 });
 
-function listen(port, attempt = 0) {
+/**
+ * Always serves on the same port, and never quietly moves to another one.
+ *
+ * Saved players live in the browser's storage, which is tied to the exact address
+ * the game was opened from. Falling back to port 5174 would give the game a
+ * different address, and every account saved on 5173 would look as though it had
+ * vanished. So if the port is busy we check whether the game is already running
+ * there and simply open that, rather than starting a second copy somewhere else.
+ */
+function listen(port) {
   server.once('error', (err) => {
-    if (err.code === 'EADDRINUSE' && attempt < 20) {
-      listen(port + 1, attempt + 1);
-    } else {
+    if (err.code !== 'EADDRINUSE') {
       console.error(err.message);
       process.exit(1);
     }
+    const url = `http://127.0.0.1:${port}/`;
+    http.get(url, (res) => {
+      let body = '';
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        if (body.includes('Apex Grand Prix')) {
+          console.log('');
+          console.log('   The game is already running. Opening it.');
+          console.log('   Play here:  ' + url);
+          console.log('');
+          if (!process.argv.includes('--no-open')) {
+            exec(`start "" "${url}"`, { shell: 'cmd.exe' });
+          }
+        } else {
+          console.error(`\n   Something else is already using port ${port}.`);
+          console.error('   Close it and run this again.\n');
+        }
+        process.exit(0);
+      });
+    }).on('error', () => {
+      console.error(`\n   Port ${port} is in use by another program.`);
+      console.error('   Close it and run this again.\n');
+      process.exit(1);
+    });
   });
+
   server.listen(port, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${port}/`;
     console.log('');
@@ -66,6 +98,8 @@ function listen(port, attempt = 0) {
     console.log('');
     console.log('   Keep this window open while you play.');
     console.log('   Close it (or press Ctrl+C) to stop.');
+    console.log('');
+    console.log('   Saved players are kept in your browser, on this computer.');
     console.log('');
     if (!process.argv.includes('--no-open')) {
       exec(`start "" "${url}"`, { shell: 'cmd.exe' });

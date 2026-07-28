@@ -22,8 +22,8 @@ export const SNAPSHOT_STRIDE = 9;
  * still covers 8 m in 1.82 s, so genuinely slow driving does not trip it - only
  * actually being stuck does.
  */
-const STRANDED_SECONDS = 1.82;
-const STRANDED_DISTANCE = 8;
+export const STRANDED_SECONDS = 1.82;
+export const STRANDED_DISTANCE = 8;
 
 /**
  * Race length options, and which lap the compulsory tyre change falls on.
@@ -36,6 +36,7 @@ export const RACE_LENGTHS = [
     laps: 1, pitLap: null, practice: true,
     name: 'Practice', blurb: 'One lap on your own, no other cars',
   },
+  { laps: 3, pitLap: 2, name: '3 laps', blurb: 'Quick - pit stop on lap 2' },
   { laps: 5, pitLap: null, name: '5 laps', blurb: 'Short - no pit stop' },
   { laps: 7, pitLap: 6, name: '7 laps', blurb: 'Pit stop on lap 6' },
   { laps: 10, pitLap: 5, name: '10 laps', blurb: 'Pit stop on lap 5' },
@@ -396,6 +397,10 @@ export class RaceState {
         if (car.lapsCompleted >= this.laps) {
           car.finished = true;
           car.finishTime = this.time;
+          // Frozen here, because a finished car carries on driving until the players
+          // are home. Left to run, the winner's distance keeps climbing and everyone
+          // still racing starts to look a lap down when they are seconds behind.
+          car.finishProgress = car.lapsCompleted * L + s;
           this.finishOrder.push(car);
           if (car.isPlayer) {
             this.record(EVENT.FINISH_LINE, car, { position: this.finishOrder.length }, 2.0);
@@ -415,8 +420,15 @@ export class RaceState {
     this.phase = PHASE.FINISHED;
     // Everyone still out there is classified in running order behind the finishers.
     const rest = this.order.filter((c) => !c.finished);
+    const L = this.track.length;
     for (const car of rest) {
-      car.finishTime = this.time + (this.track.length - car.loc.s) / 60;
+      // Estimated from where they are to the flag, counting EVERY lap they still owe -
+      // not just the rest of the current one. Ignoring the whole laps made a car that
+      // was genuinely a lap down look about thirty seconds behind.
+      const lapsLeft = Math.max(1, this.laps - car.lapsCompleted);
+      car.finishTime = this.time + ((lapsLeft - 1) * L + (L - car.loc.s)) / 60;
+      // Classified where they are, so this is where their distance stops counting.
+      car.finishProgress = car.progress;
       this.finishOrder.push(car);
     }
     this.finishOrder.forEach((car, i) => { car.finalPosition = i + 1; });
@@ -647,7 +659,11 @@ export class RaceState {
     if (this.time - car.progressMarkTime < STRANDED_SECONDS) return;
 
     // Captured before the reset, so listeners can see what was actually wrong.
+    // The speed is only a snapshot - a car can be shoved up to a decent number in the
+    // last instant of a window it spent going nowhere - so the distances it failed to
+    // cover are reported alongside it, and those are what the decision is made on.
     const speedBefore = v.speedKmh;
+    const stationaryFor = this.time - car.progressMarkTime;
     const surfaceBefore = car.loc.surface;
     const trackDir = Math.atan2(car.loc.sample.dx, car.loc.sample.dz);
     let headingError = v.yaw - trackDir;
@@ -675,7 +691,10 @@ export class RaceState {
     car.progressMark = car.progress;
     car.distanceMark = car.distance;
     car.progressMarkTime = this.time;
-    this.onEvent({ type: 'recovered', car, speedBefore, surfaceBefore });
+    this.onEvent({
+      type: 'recovered', car, speedBefore, surfaceBefore, stationaryFor,
+      movedAlongLap, movedThroughWorld, beached,
+    });
   }
 
   /* --------------------------- contact ------------------------------ */
@@ -826,12 +845,24 @@ export class RaceState {
 
   results() {
     const list = this.finishOrder.length ? this.finishOrder : this.order;
+    const L = this.track.length;
+    // How far behind the leader each car actually was when the flag fell, in whole
+    // laps. This is NOT the same as comparing lap counters: the race stops the moment
+    // the leader crosses the line, so a car five seconds behind is still showing one
+    // lap fewer even though it is on the same lap. Measuring the distance is the only
+    // way to tell a car that is genuinely a lap down from one that is right behind.
+    const distanceOf = (car) => car.finishProgress ?? car.progress;
+    const leaderProgress = list.length ? distanceOf(list[0]) : 0;
+
     return list.map((car, i) => ({
       position: car.finalPosition ?? i + 1,
       car,
       driver: car.driver,
       team: car.team,
       totalTime: car.finishTime,
+      // Distance covered, frozen at the moment this car was classified.
+      distance: distanceOf(car),
+      lapsDown: Math.max(0, Math.floor((leaderProgress - distanceOf(car)) / L + 0.02)),
       bestLap: car.bestLap,
       averageSpeed: car.speedSamples ? (car.speedSum / car.speedSamples) * 3.6 : 0,
       topSpeed: car.topSpeed,

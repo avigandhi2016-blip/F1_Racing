@@ -22,6 +22,9 @@ import { driverName, teamName } from './data/teams.js';
 import * as Screens from './ui/screens.js';
 import { InputManager } from './input.js';
 import { computeViewports, isSideBySide, viewportSize, onViewportChange } from './ui/layout.js';
+import { ProfileStore } from './profiles.js';
+import { Championship, roundFromRace } from './championship.js';
+import { TouchControls } from './touch.js';
 
 /* ============================== input ============================== */
 
@@ -43,10 +46,20 @@ class Game {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
+    this.store = new ProfileStore();
+    this.profiles = [];
+    // Set while a season is being raced; null for a one-off race.
+    this.championship = null;
+    this.seasonAction = null;
     this.input = new InputManager(window);
     this.audio = new GameAudio();
     this.input.onFirstInput = () => this.audio.start();
     window.addEventListener('pointerdown', () => this.audio.start(), { once: true });
+
+    // 'desktop' or 'mobile', chosen on the first screen.
+    this.device = null;
+    this.touch = new TouchControls(document.body);
+    this.touch.onFirstInput = () => this.audio.start();
 
     this.clock = new THREE.Clock();
     this.rigs = [];
@@ -94,22 +107,73 @@ class Game {
 
   /* ------------------------- screen flow -------------------------- */
 
+  /**
+   * Sets the game up for a keyboard or for a touchscreen.
+   *
+   * The choice is remembered so the right one is highlighted next time, but the
+   * screen is always shown - a tablet gets passed around, and the person holding it
+   * next may want something different.
+   */
+  setDevice(device) {
+    this.device = device;
+    const mobile = device === 'mobile';
+    document.body.classList.toggle('mobile-mode', mobile);
+    this.input.alternate = mobile ? this.touch : null;
+    if (!mobile) this.touch.hide();
+    try { localStorage.setItem('apex-grand-prix.device', device); } catch { /* fine */ }
+  }
+
+  /** What to highlight on the device screen: what was chosen last, or a guess. */
+  suggestedDevice() {
+    try {
+      const saved = localStorage.getItem('apex-grand-prix.device');
+      if (saved === 'mobile' || saved === 'desktop') return saved;
+    } catch { /* no storage, fall through to the guess */ }
+    return TouchControls.likelyTouch() ? 'mobile' : 'desktop';
+  }
+
   async run() {
     for (;;) {
       try {
-        const mode = await Screens.showTitle();
+        if (!this.device) this.setDevice(await Screens.showDeviceSelect(this.suggestedDevice()));
+
+        const mode = await Screens.showTitle(this.device);
+        if (mode === 'device') { this.device = null; continue; }
+
+        // Who is at the keyboard. Their settings and records travel with them.
+        const profiles = [];
+        for (let i = 0; i < mode; i++) {
+          const claimed = profiles.map((p) => p.id);
+          profiles.push(await Screens.showProfileSelect(this.store, i, mode, claimed));
+        }
+        this.profiles = profiles;
+
+        // Single race or a championship? A saved season is offered here.
+        const saved = Championship.from(this.store.championship());
+        const event = await Screens.showEventSelect(saved);
+
         const players = [];
         for (let i = 0; i < mode; i++) {
           const taken = players.map((p) => p.driverId);
-          players.push(await Screens.showDriverSelect(i, taken, mode));
+          players.push(await Screens.showDriverSelect(i, taken, mode, profiles[i]));
         }
-        const { trackId, laps } = await Screens.showTrackSelect();
 
-        Screens.showLoading('Building the circuit…');
-        // Yield a frame so the loading screen actually paints.
-        await new Promise((r) => setTimeout(r, 30));
+        if (event === 'single') {
+          const { trackId, laps } = await Screens.showTrackSelect(profiles);
+          this.rememberChoices(profiles, players, laps);
+          await this.startRace(mode, players, trackId, laps);
+          continue;
+        }
 
-        await this.startRace(mode, players, trackId, laps);
+        // A championship: either carry on with the saved one or set up a new one.
+        let champ = saved;
+        if (event === 'season') {
+          const { laps } = await Screens.showSeasonSetup();
+          champ = new Championship({ laps });
+          this.store.saveChampionship(champ.toJSON());
+        }
+        this.rememberChoices(profiles, players, champ.laps);
+        await this.runChampionship(mode, players, champ);
       } catch (err) {
         if (err && err.message === 'cancelled') continue; // Esc: go back a step
         console.error(err);
@@ -117,6 +181,44 @@ class Game {
         return;
       }
     }
+  }
+
+  /** Remembers each person's choices, so next time is set up the way they like it. */
+  rememberChoices(profiles, players, laps) {
+    profiles.forEach((profile, i) => {
+      this.store.rememberSettings(profile.id, {
+        steering: players[i].steering,
+        driverId: players[i].driverId,
+        laps,
+      });
+    });
+  }
+
+  /**
+   * Runs a season: race the calendar in order, points after each round, and a
+   * champion at the end.
+   *
+   * The season is written to storage after every round, so closing the window
+   * between races loses nothing.
+   */
+  async runChampionship(mode, players, champ) {
+    this.championship = champ;
+
+    while (!champ.complete) {
+      const trackId = champ.nextTrackId;
+
+      Screens.showLoading(`Round ${champ.round} of ${champ.total} — building the circuit…`);
+      await new Promise((r) => setTimeout(r, 30));
+
+      await this.startRace(mode, players, trackId, champ.laps);
+
+      // startRace only returns once the player has left the results screen; by then
+      // the round has been scored and saved, and `action` says what they chose.
+      if (this.seasonAction === 'quit') break;
+    }
+
+    this.championship = null;
+    if (champ.complete) this.store.clearChampionship();
   }
 
   /* --------------------------- race setup ------------------------- */
@@ -156,6 +258,10 @@ class Game {
     });
 
     this.hud = new Hud(track);
+    if (this.championship) {
+      this.hud.addMessage(
+        `Round ${this.championship.round} of ${this.championship.total}`, 4.5);
+    }
     this.audio.allocateVoices(mode);
     this.audio.setCrowdBase(0.025);
 
@@ -164,6 +270,7 @@ class Game {
     this.state = 'racing';
     this.lastCountdownLights = -1;
     Screens.hideUI();
+    if (this.device === 'mobile') this.touch.show();
     this.clock.getDelta(); // discard the loading pause
 
     // Wait until the race is over and the player has chosen what to do next.
@@ -174,15 +281,45 @@ class Game {
     // Wait for the race to finish.
     await new Promise((resolve) => { this.onRaceComplete = resolve; });
 
+    // File each person's result under their own name.
+    const playerReports = this.recordResults(trackId);
+    const champ = this.championship;
+
+    // The on-screen controls have no job once the flag is out, and they would sit on
+    // top of the results.
+    this.touch.hide();
+
+    // Score the championship round before the results screen appears - so the points
+    // can be shown next to the finishing order, and so a race that has been run can
+    // never be lost by closing the window on the results.
+    if (champ) {
+      const { rows, fastestDriverId } = roundFromRace(this.race);
+      champ.recordRound(trackId, rows, fastestDriverId);
+      this.store.saveChampionship(champ.toJSON());
+    }
+
     for (;;) {
       const canReplay = this.race.events.some((e) => e.playerIndex >= 0);
-      const action = await Screens.showResults(this.race, this.track, { canReplay });
+      const action = await Screens.showResults(this.race, this.track,
+        { canReplay, playerReports, championship: champ });
 
       if (action === 'replay') {
         Screens.hideUI();
         await this.playReplay();
         continue;                                   // back to the results screen
       }
+
+      if (champ) {
+        const next = await Screens.showStandings(champ, {
+          justRaced: trackId,
+          playerDriverIds: players.map((p) => p.driverId),
+        });
+        if (champ.complete) this.recordTitles(champ, players);
+        this.seasonAction = next === 'next' ? 'next' : 'quit';
+        this.teardownRace();
+        return;
+      }
+
       if (action === 'again') {
         Screens.showLoading('Back to the grid…');
         await new Promise((r) => setTimeout(r, 30));
@@ -192,6 +329,56 @@ class Game {
       this.teardownRace();
       return;                                       // back to the main menu
     }
+  }
+
+  /**
+   * Adds a finished season to each player's record. A player counts as a champion
+   * if the winning team is the team they were driving for.
+   */
+  recordTitles(champ, players) {
+    const team = champ.championTeam();
+    const driver = champ.championDriver();
+    if (!team || !driver || !this.profiles?.length) return;
+
+    this.profiles.forEach((profile, i) => {
+      const mine = team.drivers.some((d) => d.driver.id === players[i]?.driverId);
+      this.store.recordChampionship(profile.id, {
+        teamName: teamName(team.team),
+        driverName: driverName(driver.driver),
+        teamChampion: mine,
+      });
+    });
+  }
+
+  /**
+   * Files each player's result against their profile, and returns what to show them.
+   * Called once per race, before the results screen.
+   */
+  recordResults(trackId) {
+    if (!this.race || !this.profiles?.length) return [];
+    const results = this.race.results();
+    const fastest = this.race.fastestLap();
+
+    return this.race.players.map((car, i) => {
+      const profile = this.profiles[i];
+      if (!profile) return null;
+      const row = results.find((r) => r.car === car);
+      const outcome = this.store.recordRace(profile.id, {
+        trackId,
+        bestLap: car.bestLap,
+        position: row ? row.position : results.length,
+        fieldSize: this.race.cars.length,
+        tookFastestLap: fastest === car,
+        practice: this.race.practice,
+      });
+      return {
+        profile: this.store.get(profile.id) || profile,
+        position: row ? row.position : null,
+        bestLap: car.bestLap,
+        personalBest: outcome.personalBest,
+        previousBest: outcome.previousBest,
+      };
+    }).filter(Boolean);
   }
 
   playReplay() {
@@ -230,6 +417,7 @@ class Game {
     this.scene = null;
     this.state = 'menu';
     this.audio.silenceEngines();
+    this.touch.hide();
   }
 
   /* --------------------------- race events ------------------------ */
@@ -251,34 +439,38 @@ class Game {
           this.audio.cheer(0.35);
         }
         if (ev.type === 'OVERTAKE') {
-          this.hud?.addMessage(ev.data.gained
-            ? `Overtake on ${ev.data.rival}`
-            : `${ev.data.rival} got past`);
+          // Small, down the side: these arrive while you are alongside somebody, which
+          // is precisely when you need to be able to see out.
+          this.hud?.addMessage(
+            ev.data.gained ? `Overtake on ${ev.data.rival}` : `${ev.data.rival} got past`,
+            2.4,
+            { tone: ev.data.gained ? 'good' : 'bad' }
+          );
           this.audio.cheer(0.6);
         }
         if (ev.type === 'SPIN_OFF') this.audio.cheer(0.25);
         break;
       }
       case 'pitEntered':
-        if (e.car.isPlayer) this.hud?.addMessage('Pit lane - new tyres', 2.5);
+        if (e.car.isPlayer) this.hud?.addMessage('Pit lane - new tyres', 2.5, { tone: 'warn' });
         break;
       case 'pitStopBegin':
         if (e.car.isPlayer) this.audio.cheer(0.3);
         break;
       case 'pitStopEnd':
         if (e.car.isPlayer) {
-          this.hud?.addMessage('Fresh tyres - go!', 2);
+          this.hud?.addMessage('Fresh tyres - go!', 2, { tone: 'good' });
           this.audio.blip(760, 0.14, 0.16);
         }
         break;
       case 'recovered':
         if (e.car.isPlayer) {
-          this.hud?.addMessage('Marshals returned you to the track', 3);
+          this.hud?.addMessage('Marshals returned you to the track', 3, { tone: 'warn' });
           this.rigs[e.car.playerIndex]?.addShake(0.2);
         }
         break;
       case 'raceFinished':
-        this.hud?.addMessage('Chequered flag', 4);
+        this.hud?.addMessage('Chequered flag', 4, { big: true });
         this.audio.cheer(1.4);
         this.state = 'postrace';
         // Let the flag moment breathe before the results appear.
@@ -336,7 +528,7 @@ class Game {
     } else if (this.lastCountdownLights !== 99) {
       this.lastCountdownLights = 99;
       this.audio.blip(880, 0.3, 0.2);
-      this.hud?.addMessage('GO', 1.2);
+      this.hud?.addMessage('GO', 1.2, { big: true });
     }
 
     this.syncCarVisuals();
@@ -450,6 +642,23 @@ class Game {
     this.drawOverlay(followCars, vps);
   }
 
+  /**
+   * The area the HUD may use inside a viewport.
+   *
+   * On a touchscreen the bottom strip belongs to the joystick and the buttons, so the
+   * HUD is given a shorter box and everything it anchors to the bottom - the speedo,
+   * the lap and position stack, the driver plate - moves up clear of them. The 3D view
+   * still fills the whole screen; only the readouts move.
+   */
+  hudRect(vp) {
+    if (!vp) return vp;
+    if (this.device !== 'mobile' || !this.touch.active) return vp;
+    // Taken from the real buttons, so the HUD follows them however the stylesheet
+    // sizes them on this screen rather than guessing and overlapping.
+    const band = this.touch.controlHeight() || vp.h * 0.30;
+    return { x: vp.x, y: vp.y, w: vp.w, h: Math.max(120, vp.h - band) };
+  }
+
   drawOverlay(followCars, vps) {
     const ctx = this.overlayCtx;
     const scale = this.overlayScale;
@@ -460,7 +669,7 @@ class Game {
     if (!this.race || !this.hud) return;
 
     followCars.forEach((car, i) => {
-      const vp = vps[i];
+      const vp = this.hudRect(vps[i]);
       if (!vp || !car) return;
       this.hud.draw(ctx, vp, {
         car,

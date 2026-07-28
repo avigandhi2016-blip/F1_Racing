@@ -67,7 +67,13 @@ const player = race.players[0];
 const playerModel = models[race.cars.indexOf(player)];
 const hud = new Hud(track);
 hud.flashTopSpeed(player.topSpeed || 318);
-hud.update(0.016);
+// A few messages, so the feed down the left-hand side can be eyeballed. These are
+// exactly the lines a real race produces mid-battle.
+hud.addMessage('Overtake on LEC', 3, { tone: 'good' });
+hud.addMessage('HAM got past', 3, { tone: 'bad' });
+hud.addMessage('Pit lane - new tyres', 3, { tone: 'warn' });
+// Advance past the fade-in so the messages show at full strength in the picture.
+for (let i = 0; i < 20; i++) hud.update(0.016);
 
 // Point the sun at the player so shadows land where we are looking.
 env.sun.position.set(player.vehicle.x + 220, player.vehicle.y + 380, player.vehicle.z + 140);

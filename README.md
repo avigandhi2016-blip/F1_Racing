@@ -15,6 +15,28 @@ the game appears in your browser. When you're finished, close the black window.
 If nothing happens, you need Node.js installed once, from <https://nodejs.org> —
 take the big green "LTS" button and accept all the defaults.
 
+### Players
+
+The first thing the game asks is who is driving. Each person gets their own profile:
+their steering setting, their best lap on every circuit, and their record of races,
+wins, podiums and fastest laps. Pick yours, or choose **Add player** and type a name.
+
+In two-player mode you each pick your own, so your records stay separate.
+
+Profiles are saved **on this computer only** — in the browser's own storage. There
+are no passwords, no accounts to sign up for, and nothing is sent anywhere. To remove
+someone, highlight them and press Delete twice.
+
+Close the window and everyone is still there next time. Two things to know:
+
+- The browser files saved players under the game's address, `http://127.0.0.1:5173`,
+  so the game always uses that exact address. If something else on your computer is
+  already using it, `Play_Game.bat` opens the game that is already running rather
+  than moving to another address and losing sight of the saved players.
+- In a private/incognito window the browser refuses to save anything. The game
+  detects this and says so in an orange box on the who's-driving screen, instead of
+  letting you build up a record that quietly disappears.
+
 ### Controls
 
 | | 1 Player | 2 Players — Player 1 | 2 Players — Player 2 |
@@ -63,6 +85,38 @@ This only affects human players. The AI always gets the car's full steering resp
 so no setting here can make the AI drive badly. If you want to change what the five
 levels actually do, they are `STEERING_LEVELS` in `src/physics/vehicle.js`.
 
+### The championship
+
+After you pick who is playing, the game asks whether you want a **single race** or a
+**championship**. A championship is all nine circuits raced in order, easiest first,
+with points after every race.
+
+Points go to the top ten finishers:
+
+| 1st | 2nd | 3rd | 4th | 5th | 6th | 7th | 8th | 9th | 10th |
+|---|---|---|---|---|---|---|---|---|---|
+| 25 | 18 | 15 | 12 | 10 | 8 | 6 | 4 | 2 | 1 |
+
+The fastest lap of the race is worth **one extra point**, but only if that driver also
+finished in the top ten.
+
+**A team's points are its two drivers' points added together, and the team with the
+most points at the end of the nine races wins the championship.** There is a drivers'
+title too — the single driver with the most points — and both are shown when the
+season ends.
+
+Every one of the 14 drivers scores, not just the ones you are driving. After each race
+you get the points table: constructors first, drivers underneath, with a green `+25`
+against whatever was just won.
+
+You choose the race length once, at the start, and it applies to all nine rounds.
+Three laps is the quick way through a whole season — about five minutes a race.
+
+**The season is saved after every round.** Close the window in the middle of a
+championship and it will offer to carry on from the next round when you come back,
+with the points exactly as you left them. A round that has been raced cannot be
+re-run, so the result stands — as it would in a real season.
+
 ---
 
 ## What's in it right now
@@ -84,10 +138,11 @@ levels actually do, they are `STEERING_LEVELS` in `src/physics/vehicle.js`.
   | 9 | Harbour Streets | Monaco | 1.8 km | Narrow, walled, slower than anywhere else |
 - **Practice**: one lap with the circuit to yourself, no other cars. Best way to
   learn a new circuit before racing it.
-- **Race length**: 5, 7 or 10 laps, chosen on the circuit screen. The longer races
-  include a compulsory pit stop — lap 6 of 7, or lap 5 of 10 — where the crew take
-  all four wheels off and put fresh ones on. Tyres lose a little grip as they age, so
-  the new set is worth the time the stop costs. The stop itself is driven for you.
+- **Race length**: 3, 5, 7 or 10 laps. All except the 5-lap race include a compulsory
+  pit stop — lap 2 of 3, lap 6 of 7, or lap 5 of 10 — where the crew take all four
+  wheels off and put fresh ones on. Tyres lose a little grip as they age, so the new
+  set is worth the time the stop costs. The stop itself is driven for you.
+- **Championship**: all nine circuits in order, points after every race. See below.
 - **Realistic physics**: engine torque curve through an 8-speed gearbox, aerodynamic
   drag, downforce, tyre slip angles, weight transfer, and a friction circle. No
   boosts, no scripted drifting, no slow-motion.
@@ -100,7 +155,9 @@ levels actually do, they are `STEERING_LEVELS` in `src/physics/vehicle.js`.
   This is the honest way overtaking works, not a boost button.
 - **Full HUD**: speedometer, gear, rev bar, lap counter, position, running lap time,
   best lap, mini-leaderboard with gaps, section mini-map, nearby-car warnings, and a
-  top-speed flash.
+  top-speed flash. Race messages — overtakes, the pit lane, the marshals — arrive as
+  a small feed down the left-hand side, deliberately clear of the view ahead. Only
+  the start and the chequered flag get the middle of the screen.
 - **Split-screen 2-player**, stacked top and bottom, each half with its own camera,
   its own HUD and its own steering sensitivity.
 - **1-minute replay** of your best moments — spins, top speeds, overtakes, close
@@ -121,6 +178,8 @@ change the number, save, and reload the browser page.
 | What | Where | Look for |
 |---|---|---|
 | Race lengths and pit laps | `src/race/raceState.js` | `RACE_LENGTHS` |
+| Championship points | `src/championship.js` | `POINTS` |
+| Which circuits a season uses | `src/championship.js` | `CALENDAR` |
 | How fast the marshals arrive | `src/race/raceState.js` | `STRANDED_SECONDS` |
 | How long a pit stop takes | `src/track/trackGeometry.js` | `stopSeconds` |
 | How fast tyres wear | `src/race/raceState.js` | `TYRE_WEAR_PER_LAP` |
@@ -128,6 +187,7 @@ change the number, save, and reload the browser page.
 | How forgiving the car is | `src/physics/vehicle.js` | `ASSIST_PRESETS.forgiving` |
 | What the steering levels do | `src/physics/vehicle.js` | `STEERING_LEVELS` |
 | Replay length | `src/replay/replayManager.js` | `REPLAY_DURATION` |
+| Where profiles are stored | `src/profiles.js` | `STORAGE_KEY` |
 | Team names and colours | `src/data/teams.js` | `TEAMS` |
 | Driver names | `src/data/teams.js` | `USE_FICTIONAL_NAMES` |
 
@@ -225,7 +285,10 @@ node tools/checkPhysics.mjs      Car behaviour vs published real F1 figures
 node tools/checkTracks.mjs       Circuit geometry, lap length, race duration
 node tools/checkAI.mjs           One AI car alone: lap times, spins, off-track time
 node tools/simulateRace.mjs      A full 14-car race, headlessly, in under a second
-node tools/smokeTest.mjs         26 checks over the browser-side code
+                                 (add a circuit and a lap count: "spain 3")
+node tools/simulateSeason.mjs    A whole 9-race championship, points and all
+                                 (add a lap count: "3", "5", "7" or "10")
+node tools/smokeTest.mjs         40 checks over the browser-side code
 node tools/checkPlayerFeel.mjs   How the car behaves on a keyboard, per steering level
                                  (add "beginner" to drive it badly on purpose)
 node tools/traceAI.mjs           Frame-by-frame trace of one AI car, for debugging
@@ -240,15 +303,37 @@ top speed, 55 m to stop from 200 km/h, and cornering grip rising from 2.2 g at
 track; `simulateRace` finishes a 14-car race in about 4:15 with the order well
 shuffled from the grid.
 
-There are also three browser test pages, which need the server running
-(`node server.cjs`):
+`simulateSeason` races all nine rounds and then checks the points add up exactly, that
+every car finished every race, and that the saved season reloads identically. A 3-lap
+season takes about 16 seconds.
+
+There are also browser test pages, which need the server running (`node server.cjs`).
+Run them from a terminal with:
+
+```
+node tools/runBrowserTest.mjs championshipFlow
+node tools/runBrowserTest.mjs playthrough --timeout 600
+node tools/runBrowserTest.mjs browserTest
+```
+
+That drives a real Chrome and waits for the page to say it has finished. Running these
+pages with `chrome --headless --dump-dom` instead prints the page part-way through and
+makes a long test look as though it stopped early — which is exactly what it did.
 
 - `/tools/browserTest.html` — 9 checks using real WebGL
+- `/tools/championshipFlow.html` — starts a championship in the real game and checks
+  round 1 is on the grid, saved, and pitting on the right lap. Takes about 6 seconds
 - `/tools/playthrough.html` — drives the actual game through the menus and races it
 - `/tools/screenshot.html` — all four camera views side by side, for eyeballing
 - `/tools/splitscreen.html` — the two-player split (add `?far=1` to put the players
   at opposite ends of the circuit, which is when lighting problems show up)
-- `/tools/menu.html?screen=driver` — one menu screen on its own, for checking layout
+- `/tools/menu.html?screen=driver` — one menu screen on its own (also `title`,
+  `track`, `profiles`, `profiles-empty`, `profiles-blocked`, `event`, `event-saved`,
+  `season`, `standings`, `champion`)
+- `/tools/persistence.html?step=write` — proves saved players survive the window
+  closing. Open it with `?step=write`, close the browser completely, reopen it with
+  `?step=read`, and it checks everything the first window saved is still there.
+  `?step=clear` removes the test players again.
 
 ---
 
@@ -263,6 +348,8 @@ vendor/                  three.js (the 3D library)
 src/
   main.js                boots everything, runs the game loop, split-screen
   input.js               keyboard handling and the control scheme
+  profiles.js            who is playing: names, settings, best laps, records
+  championship.js        the nine-race season, points and standings
   data/teams.js          7 teams, 14 drivers, colours
   data/tracks.js         circuit definitions
   track/trackGeometry.js segments -> centreline, racing line, speed profile

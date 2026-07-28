@@ -1,5 +1,5 @@
 /**
- * Headless race simulation. Run: node tools/simulateRace.mjs [trackId]
+ * Headless race simulation. Run: node tools/simulateRace.mjs [trackId] [laps]
  *
  * Runs a full 14-car race with no rendering at all, which is the fastest way to
  * check the things that are hard to see by eye: that every AI completes the
@@ -15,10 +15,12 @@ import { AIDriver } from '../src/ai/aiDriver.js';
 import { driverName } from '../src/data/teams.js';
 
 const trackId = process.argv[2] || TRACKS[0].id;
+const laps = Number(process.argv[3]) || undefined;   // undefined = the default length
 const track = new Track(findTrack(trackId));
 
 const race = new RaceState(track, {
   mode: 1,
+  laps,
   players: [{ driverId: 'verstappen' }],
   onEvent: () => {},
 });
@@ -63,7 +65,7 @@ while (race.phase !== PHASE.FINISHED && simTime < MAX_SIM) {
 
 const wall = ((Date.now() - started) / 1000).toFixed(1);
 
-console.log(`\n=== ${track.name} (${track.country}) - ${track.laps} laps ===`);
+console.log(`\n=== ${track.name} (${track.country}) - ${race.laps} laps ===`);
 console.log(`simulated ${simTime.toFixed(1)} s of racing in ${wall} s of wall clock`);
 console.log(`phase: ${race.phase}   events recorded: ${race.events.length}   `
   + `snapshots: ${race.snapshots.length}`);
@@ -88,11 +90,12 @@ for (const e of race.events) counts[e.type] = (counts[e.type] || 0) + 1;
 console.log('player highlight events:', Object.keys(counts).length ? counts : 'none');
 
 // The race ends when the players finish, so cars still on their last lap are
-// classified where they are. More than a lap adrift is a genuine problem though.
-const unfinished = race.cars.filter((c) => c.lapsCompleted < track.laps - 1);
+// classified where they are - that is normal and not what this looks for. Being a
+// full lap adrift by DISTANCE is a genuine problem.
+const unfinished = race.results().filter((r) => r.lapsDown >= 1);
 if (unfinished.length) {
-  console.log(`\nWARNING: ${unfinished.length} car(s) finished more than a lap down: `
-    + unfinished.map((c) => `${c.driver.code}(${c.lapsCompleted})`).join(' '));
+  console.log(`\nWARNING: ${unfinished.length} car(s) finished a full lap or more down: `
+    + unfinished.map((r) => `${r.driver.code}(-${r.lapsDown})`).join(' '));
 }
 if (stuckReport.length) {
   console.log('\nWARNING: cars losing time badly:');

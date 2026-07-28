@@ -62,8 +62,22 @@ export class Hud {
     this.topSpeedFlash = 2.2;
   }
 
-  addMessage(text, seconds = 2.6) {
-    this.messages.push({ text, t: seconds });
+  /**
+   * Adds a message.
+   *
+   * By default it goes into the small feed down the left-hand side, deliberately out
+   * of the way: overtake notices arrive exactly when you are wheel-to-wheel with
+   * somebody, which is the worst possible moment to put text across the middle of the
+   * screen.
+   *
+   * `big: true` is for the two or three moments that really are worth the middle of
+   * the screen - the start and the chequered flag - and nothing else.
+   *
+   * `tone` tints the marker: 'good' for something you did, 'bad' for something done
+   * to you, 'warn' for the marshals and the pits.
+   */
+  addMessage(text, seconds = 2.6, { big = false, tone = 'neutral' } = {}) {
+    this.messages.push({ text, t: seconds, life: seconds, big, tone });
   }
 
   update(dt) {
@@ -100,7 +114,10 @@ export class Hud {
     this.drawSpeedo(ctx, rect, s, car);
     this.drawLapAndPosition(ctx, rect, s, car, race);
     this.drawLeaderboard(ctx, rect, s, car, race);
-    this.drawMinimap(ctx, rect, s, car, race);
+    // On a phone the HUD is squeezed into the strip above the controls, and there is
+    // not the height for both the mini-map and the speedometer down the right-hand
+    // side. The speedometer wins: you need it constantly, the map only occasionally.
+    if (rect.h >= 300) this.drawMinimap(ctx, rect, s, car, race);
     this.drawNearby(ctx, rect, s, car, race);
     this.drawTopSpeed(ctx, rect, s);
     this.drawPit(ctx, rect, s, car, race);
@@ -236,7 +253,20 @@ export class Hud {
     const order = race.order;
     const myIndex = order.indexOf(car);
     // Show the top few, plus the player's own neighbourhood if they are further back.
-    const show = new Set([0, 1, 2]);
+    //
+    // On a phone the HUD only has the strip above the controls, and six rows run
+    // straight into the lap and position readout below them. There, the cars either
+    // side of you are what matter - the leader is on the results screen afterwards.
+    // Below this there is no room for it at all - a phone in landscape with the
+    // controls taking the bottom strip. Position and lap are in the readout underneath
+    // anyway, and the full order is on the results screen.
+    if (rect.h < 220) {
+      this.leaderboardBottom = s(24);
+      return;
+    }
+
+    const short = rect.h < 300;
+    const show = new Set(short ? [] : [0, 1, 2]);
     for (let d = -1; d <= 1; d++) {
       const i = myIndex + d;
       if (i >= 0 && i < order.length) show.add(i);
@@ -280,12 +310,13 @@ export class Hud {
       let gapText = '';
       if (i > 0) {
         const target = order[0];
-        const laps = target.lapsCompleted - entry.lapsCompleted;
-        if (laps >= 1) gapText = `+${laps}L`;
-        else {
-          const metres = Math.abs(target.progress - entry.progress);
-          gapText = `+${(metres / Math.max(28, entry.vehicle.speed)).toFixed(1)}`;
-        }
+        // Measured in metres, not by comparing lap counters. The moment the leader
+        // crosses the line their counter jumps, and a car half a second behind would
+        // read "+1L" until it crossed too - which is most of the field, every lap.
+        const metres = Math.max(0, target.progress - entry.progress);
+        const lapsBehind = Math.floor(metres / this.track.length + 0.02);
+        if (lapsBehind >= 1) gapText = `+${lapsBehind}L`;
+        else gapText = `+${(metres / Math.max(28, entry.vehicle.speed)).toFixed(1)}`;
       } else {
         gapText = 'LEADER';
       }
@@ -297,6 +328,10 @@ export class Hud {
 
       y += rowH;
     }
+
+    // Where the message feed starts, so it always sits under the last row however
+    // many rows the leaderboard happens to be showing.
+    this.leaderboardBottom = y;
   }
 
   /* ---------------------------- mini-map ---------------------------- */
@@ -473,18 +508,71 @@ export class Hud {
     ctx.fillRect(bx, by, bw * (1 - wear), bh);
   }
 
+  /**
+   * The message feed, down the left-hand side under the leaderboard, plus the rare
+   * big banner across the middle.
+   *
+   * Everything is left-aligned in a narrow column so it never crosses the part of the
+   * screen you are actually looking through, and each line is small enough to read at
+   * a glance without demanding attention.
+   */
   drawMessages(ctx, rect, s) {
-    ctx.textAlign = 'center';
-    let y = rect.h * 0.36;
+    const TONE = {
+      good: '#8ef08e',
+      bad: '#ff8f6b',
+      warn: '#ffd34d',
+      neutral: 'rgba(255,255,255,0.5)',
+    };
+
+    // Normally sits below the leaderboard, which is drawn first and reports where it
+    // ended. On a phone there is no leaderboard and the far-left column belongs to the
+    // lap and position readout, so the feed moves along into the empty top-middle -
+    // still out of the driving view, still off to one side.
+    const tight = rect.h < 220;
+    const x = tight ? rect.w * 0.24 : s(24);
+    let y = tight ? s(16) : (this.leaderboardBottom ?? s(210)) + s(14);
+    const rowH = s(24);
+    const pad = s(9);
+    let shown = 0;
+    const maxRows = tight ? 2 : 5;
+
+    ctx.textBaseline = 'middle';
     for (const m of this.messages) {
+      if (m.big) continue;
+      if (shown++ >= maxRows) break;
+      // Fades in quickly and out over the last third of its life, so a line arriving
+      // in the middle of a fight does not flick on hard.
+      const age = (m.life ?? m.t) - m.t;
+      ctx.globalAlpha = Math.min(1, age / 0.12) * Math.min(1, m.t / 0.45);
+
+      ctx.font = `600 ${s(14)}px ${FONT}`;
+      const w = ctx.measureText(m.text).width + pad * 2 + s(8);
+
+      ctx.fillStyle = 'rgba(8,10,14,0.62)';
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, rowH, s(5));
+      ctx.fill();
+      ctx.fillStyle = TONE[m.tone] || TONE.neutral;
+      ctx.fillRect(x, y + s(4), s(3), rowH - s(8));
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillText(m.text, x + pad + s(6), y + rowH * 0.5);
+
+      y += rowH + s(5);
+    }
+
+    // The banner: the start and the finish, and nothing else.
+    for (const m of this.messages) {
+      if (!m.big) continue;
       ctx.globalAlpha = Math.min(1, m.t / 0.4);
-      ctx.font = `700 ${s(26)}px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.font = `800 ${s(30)}px ${FONT}`;
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = 'rgba(0,0,0,0.65)';
       ctx.lineWidth = s(5);
-      ctx.strokeText(m.text, rect.w * 0.5, y);
-      ctx.fillText(m.text, rect.w * 0.5, y);
-      y += s(34);
+      ctx.strokeText(m.text, rect.w * 0.5, rect.h * 0.34);
+      ctx.fillText(m.text, rect.w * 0.5, rect.h * 0.34);
     }
     ctx.globalAlpha = 1;
   }

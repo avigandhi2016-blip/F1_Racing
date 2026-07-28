@@ -11,11 +11,19 @@
  * Kept free of any browser or three.js dependency so the mapping can be tested
  * directly, which is where the spec's exact key assignments are verified.
  */
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
 export class InputManager {
   constructor(target = null) {
     this.down = new Set();
     this.pressed = new Set();     // keys that went down since the last read
     this.onFirstInput = null;
+    /**
+     * An optional second source of driving input - the on-screen controls on a phone.
+     * Anything with `read()` and `cameraPressed()` will do, which keeps this file free
+     * of the DOM and means the key mapping can still be tested on its own.
+     */
+    this.alternate = null;
     if (target) this.attach(target);
   }
 
@@ -80,14 +88,26 @@ export class InputManager {
     const down = arrows ? this.held('ArrowDown') : this.held('s');
     const left = arrows ? this.held('ArrowLeft') : this.held('a');
     const right = arrows ? this.held('ArrowRight') : this.held('d');
-    return {
+    const keys = {
       throttle: up ? 1 : 0,
       brake: down ? 1 : 0,
       steer: (left ? 1 : 0) - (right ? 1 : 0),
     };
+
+    // On-screen controls drive player 1 and combine with the keyboard, so a phone
+    // plugged into a keyboard still works and neither cancels the other out.
+    const touch = playerIndex === 0 ? this.alternate?.read() : null;
+    if (!touch) return keys;
+    return {
+      throttle: Math.max(keys.throttle, touch.throttle || 0),
+      brake: Math.max(keys.brake, touch.brake || 0),
+      steer: clamp(keys.steer + (touch.steer || 0), -1, 1),
+    };
   }
 
   cameraPressed(playerIndex, mode) {
-    return this.usesArrows(playerIndex, mode) ? this.consume('shift') : this.consume('c');
+    const key = this.usesArrows(playerIndex, mode) ? this.consume('shift') : this.consume('c');
+    if (key) return true;
+    return playerIndex === 0 ? !!this.alternate?.cameraPressed() : false;
   }
 }

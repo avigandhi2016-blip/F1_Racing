@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- viewport-fit and no user scaling: a pinch-zoom mid-corner would be fatal, and
+       the controls need to reach the edges of a phone screen. -->
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0a0d12">
   <title>Apex Grand Prix</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -15,6 +21,14 @@
   <div id="ui"></div>
 
   <div id="corner-help">M mutes the sound</div>
+
+  <!-- Only ever seen in mobile mode, and only while the phone is upright. -->
+  <div class="rotate-hint">
+    <div>
+      <div style="font-size: 44px; margin-bottom: 12px;">📱↻</div>
+      Turn your phone sideways to race.
+    </div>
+  </div>
 
   <noscript>
     <div class="noscript">This game needs JavaScript enabled.</div>

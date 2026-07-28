@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apex Grand Prix - championship flow check</title>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    #report { position: fixed; inset: 0; z-index: 99; overflow: auto;
+              background: #06080c; color: #eef2f6; padding: 20px;
+              font-family: Consolas, monospace; font-size: 13px; white-space: pre-wrap;
+              line-height: 1.7; }
+    .pass { color: #7cf07c; } .fail { color: #ff6b6b; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <canvas id="hud"></canvas>
+  <div id="ui"></div>
+  <div id="report">running…</div>
+  <script type="module" src="./championshipFlow.js"></script>
+</body>
+</html>

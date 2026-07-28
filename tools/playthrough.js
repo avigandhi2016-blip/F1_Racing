@@ -55,7 +55,37 @@ async function hold(key, n) {
   keyEvent('keyup', key);
 }
 
+/**
+ * Holds a key for a number of seconds of RACE time.
+ *
+ * Frame counts are useless here: under software WebGL a frame can take a third of a
+ * second, so "hold for 90 frames" is either a blink or half a minute depending on the
+ * machine. The race clock is the same on every machine.
+ */
+async function holdFor(key, seconds, race) {
+  const from = race.time;
+  keyEvent('keydown', key);
+  await until(() => race.time - from >= seconds, 4000);
+  keyEvent('keyup', key);
+}
+
+
 const cards = (cls) => document.querySelectorAll(`.${cls}`).length;
+
+/**
+ * Walks the highlight along with the arrow keys until it lands on the card whose
+ * title matches, then presses Enter. Screens where the highlight starts on a
+ * remembered setting cannot be driven by a fixed number of key presses.
+ */
+async function chooseCardTitled(cls, title, key = 'ArrowRight') {
+  for (let i = 0; i < 30; i++) {
+    const focused = document.querySelector(`.${cls}.focused .card-title`);
+    if (focused && focused.textContent.includes(title)) { press('Enter'); return true; }
+    press(key);
+    await frames(2);
+  }
+  return false;
+}
 
 (async () => {
   const game = window.__game;
@@ -64,15 +94,42 @@ const cards = (cls) => document.querySelectorAll(`.${cls}`).length;
   log(!!game, 'game boots', game ? `state "${game.state}"` : 'window.__game missing');
   log(cards('mode-card') === 2, 'title screen shows both modes', `${cards('mode-card')} mode cards`);
 
+  // Who's playing. Saved players from previous sessions should be listed here.
   press('Enter');
+  await until(() => cards('profile-card') > 0, 300);
+  const saved = cards('profile-card') - 1;         // minus the "Add player" card
+  log(cards('profile-card') > 0, 'who-is-playing screen appears',
+    saved > 0 ? `${saved} saved player(s) offered, plus Add player`
+      : 'no saved players yet, offering Add player');
+
+  if (saved > 0) {
+    press('Enter');                                 // pick the first saved player
+  } else {
+    // Nobody saved yet: the name box is already focused, so type one.
+    const input = document.querySelector('.name-input');
+    input.value = 'Tester';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  // Single race or a championship. This run takes the single race; the championship
+  // scoring is covered by tools/simulateSeason.mjs, which races all nine rounds.
+  await until(() => cards('event-card') > 0, 300);
+  const eventCards = cards('event-card');
+  const pickedSingle = await chooseCardTitled('event-card', 'Single race');
+  log(eventCards >= 2 && pickedSingle, 'single race or championship is offered',
+    `${eventCards} choices, took "Single race"`);
+
   await until(() => cards('driver-card') > 0, 300);
   log(cards('driver-card') === 14, 'driver select lists all 14 drivers',
     `${cards('driver-card')} driver cards`);
 
+  press('ArrowDown');
   press('Enter');
   await until(() => cards('track-card') > 0, 300);
   log(cards('track-card') >= 1, 'circuit select appears', `${cards('track-card')} circuit card(s)`);
 
+  // The circuit screen opens focused on the race-length row, so step into the grid.
+  press('ArrowDown');
   press('Enter');
   const started = await until(() => game.race && game.state === 'racing', 2000);
   const race = game.race;
@@ -86,34 +143,43 @@ const cards = (cls) => document.querySelectorAll(`.${cls}`).length;
     `phase "${race.phase}", ${race.countdown.toFixed(1)} s on the lights`);
 
   // Cars must be held still on the grid, not roll away before the lights.
+  //
+  // Measured against the RACE CLOCK, not a frame count. With software WebGL a frame
+  // can take a third of a second, so "wait 40 frames" was letting the whole countdown
+  // run out and then blaming the game for the car having driven away.
   const gridProgress = race.players[0].progress;
-  await frames(40);
+  const countdownAt = race.countdown;
+  await until(() => race.countdown < countdownAt - 1.5 || race.phase !== 'countdown', 4000);
+  const heldOnGrid = race.phase === 'countdown';
   const crept = Math.abs(race.players[0].progress - gridProgress);
-  log(crept < 2 && race.phase === 'countdown', 'field is held on the grid',
-    `moved ${crept.toFixed(2)} m during the countdown`);
+  log(heldOnGrid && crept < 2, 'field is held on the grid',
+    heldOnGrid ? `moved ${crept.toFixed(2)} m over 1.5 s of the countdown`
+      : 'the countdown ran out before the check could finish');
 
   const wentGreen = await until(() => race.phase === 'racing', 3000);
   log(wentGreen, 'lights go out', `phase "${race.phase}" after ${race.time.toFixed(1)} s`);
 
-  const startProgress = race.players[0].progress;
-  await hold('ArrowUp', 400);
   const player = race.players[0];
+  const startProgress = player.progress;
+  await holdFor('ArrowUp', 6, race);
   const moved = player.progress - startProgress;
   log(moved > 40, 'holding accelerate drives the car',
     `travelled ${moved.toFixed(0)} m, now ${player.vehicle.speedKmh.toFixed(0)} km/h `
     + `in gear ${player.vehicle.gear}`);
 
   const yawBefore = player.vehicle.yaw;
-  await hold('ArrowRight', 60);
+  await holdFor('ArrowRight', 1.0, race);
   const turned = Math.abs(player.vehicle.yaw - yawBefore);
   log(turned > 0.02, 'steering turns the car',
     `heading changed ${(turned * 57.3).toFixed(1)} degrees`);
 
-  // Braking must actually slow it down.
+  // Braking must actually slow it down. Judged as a proportion, because how fast the
+  // car is going when this runs depends on where the traffic left it.
   const speedBefore = player.vehicle.speedKmh;
-  await hold('ArrowDown', 90);
-  log(player.vehicle.speedKmh < speedBefore - 10, 'braking slows the car',
-    `${speedBefore.toFixed(0)} -> ${player.vehicle.speedKmh.toFixed(0)} km/h`);
+  await holdFor('ArrowDown', 2.5, race);
+  const speedAfter = player.vehicle.speedKmh;
+  log(speedAfter < speedBefore * 0.6, 'braking slows the car',
+    `${speedBefore.toFixed(0)} -> ${speedAfter.toFixed(0)} km/h`);
 
   // Camera switching is edge-triggered (spec section 6).
   const viewBefore = game.rigs[0].view;
@@ -122,11 +188,17 @@ const cards = (cls) => document.querySelectorAll(`.${cls}`).length;
   const viewAfter = game.rigs[0].view;
   log(viewBefore !== viewAfter, 'Shift changes the camera view', `${viewBefore} -> ${viewAfter}`);
 
+  // A fresh press is allowed to change the view once more - that is what a press is
+  // for. What must NOT happen is it carrying on cycling while the key stays down, so
+  // the reading is taken AFTER that press has been acted on.
   keyEvent('keydown', 'Shift');
+  await frames(3);
+  const afterPress = game.rigs[0].view;
   await frames(30);
   const held = game.rigs[0].view;
   keyEvent('keyup', 'Shift');
-  log(viewAfter === held, 'holding the camera key does not keep cycling', `stayed on ${held}`);
+  log(afterPress === held, 'holding the camera key does not keep cycling',
+    `stayed on ${held} for 30 frames with the key down`);
 
   // All four views must render without blowing up.
   const seen = new Set();

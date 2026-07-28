@@ -147,9 +147,122 @@ html, body {
 
 .mode-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(220px, 320px));
+  grid-template-columns: repeat(var(--cols, 2), minmax(210px, 320px));
   gap: 18px;
+  justify-content: center;
 }
+/* "Change device" is a way back, not a headline choice. */
+.quiet-card { opacity: 0.75; }
+.quiet-card.focused { opacity: 1; }
+
+@media (max-width: 860px) {
+  .mode-grid { grid-template-columns: minmax(210px, 460px); }
+}
+
+/* ---------------------- who's playing ------------------------------ */
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 300px));
+  gap: 16px;
+  justify-content: center;
+  width: 100%;
+  max-width: 1000px;
+}
+
+.profile-card { position: relative; min-height: 150px; }
+.profile-card.taken { opacity: 0.4; }
+.profile-name {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  word-break: break-word;
+}
+
+.profile-stats {
+  display: grid;
+  grid-auto-flow: column;
+  gap: 14px;
+  margin: 12px 0 8px;
+}
+.profile-stat { text-align: center; }
+.profile-stat-value {
+  display: block;
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.profile-stat-label {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.add-card .profile-name { color: var(--accent); }
+.name-entry { margin-top: 10px; display: none; }
+.add-card.adding .name-entry { display: block; }
+.name-input {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+}
+.name-input:focus { outline: 2px solid rgba(255, 211, 77, 0.5); }
+
+/* Best lap shown on a circuit card */
+.best-lap {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.best-lap-who { font-size: 11px; color: var(--muted); letter-spacing: 0.4px; }
+.best-lap-time {
+  font-size: 14px;
+  font-weight: 700;
+  color: #8ef08e;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Per-player summary on the results screen */
+.player-reports {
+  display: grid;
+  grid-auto-flow: column;
+  gap: 14px;
+  justify-content: center;
+  width: 100%;
+}
+.player-report {
+  min-width: 260px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  text-align: center;
+}
+.player-report.pb { border-color: #8ef08e; background: rgba(142, 240, 142, 0.10); }
+.report-name { font-weight: 700; font-size: 15px; }
+.report-line {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  align-items: baseline;
+  margin: 6px 0 4px;
+}
+.report-pos { font-size: 28px; font-weight: 800; color: var(--accent); }
+.report-lap { font-size: 20px; font-variant-numeric: tabular-nums; }
+.report-note { font-size: 12px; color: var(--muted); }
+.player-report.pb .report-note { color: #8ef08e; }
+.report-career { margin-top: 6px; font-size: 11px; color: rgba(255, 255, 255, 0.45); }
 
 /* --------------------- in-screen settings -------------------------- */
 
@@ -370,6 +483,13 @@ html, body {
 .c-ot, .c-spin { text-align: center; font-variant-numeric: tabular-nums; }
 .c-lap.purple { color: #d08bff; font-weight: 700; }
 
+/* Points column, only present during a championship. */
+.results-table.scoring .results-row {
+  grid-template-columns: 56px minmax(180px, 1.3fr) 1fr 104px 104px 100px 100px 84px 68px 74px;
+}
+.c-pts { text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.c-pts.scored { color: var(--accent); font-weight: 800; font-size: 16px; }
+
 .actions {
   display: grid;
   grid-auto-flow: column;
@@ -377,6 +497,150 @@ html, body {
   justify-content: center;
 }
 .action-card { min-width: 210px; text-align: center; }
+.wide-action { min-width: 340px; }
+
+/* -------------------------- championship ---------------------------- */
+
+/* One column per choice, set by the screen, so the arrow keys line up with it. */
+.event-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 2), minmax(230px, 330px));
+  gap: 18px;
+  justify-content: center;
+}
+.event-card { min-height: 170px; }
+@media (max-width: 860px) {
+  .event-grid { grid-template-columns: minmax(230px, 420px); }
+}
+
+/* The nine-race calendar on the season setup screen. */
+.calendar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-width: 1100px;
+}
+.calendar-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.25);
+}
+.calendar-round {
+  flex: none;
+  width: 30px;
+  font-weight: 800;
+  font-size: 12px;
+  color: var(--accent);
+  letter-spacing: 0.5px;
+}
+.calendar-names { display: flex; flex-direction: column; min-width: 0; }
+.calendar-name {
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.calendar-country { font-size: 11px; color: var(--muted); }
+
+.standings-screen { justify-content: flex-start; }
+
+.standings-table {
+  width: 100%;
+  max-width: 900px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.standings-head { background: rgba(0, 0, 0, 0.35); }
+.standings-title {
+  padding: 9px 14px 2px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.standings-row {
+  display: grid;
+  grid-template-columns: 46px minmax(160px, 1.5fr) 1fr 92px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-left: 4px solid var(--team, transparent);
+  font-size: 14px;
+}
+.standings-row.head {
+  border-top: none;
+  border-left-color: transparent;
+  padding-bottom: 9px;
+  font-size: 10px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.standings-row.player { background: rgba(255, 211, 77, 0.10); }
+.standings-row.champion { background: rgba(255, 211, 77, 0.18); }
+
+.s-pos { font-weight: 800; font-size: 17px; }
+.s-name { display: flex; align-items: center; gap: 9px; font-weight: 700; min-width: 0; }
+.s-name > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-badge { width: 26px; height: 26px; border-radius: 5px; flex: none; }
+.s-sub {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.s-pts { text-align: right; font-variant-numeric: tabular-nums; }
+.s-total { font-weight: 800; font-size: 17px; }
+.s-gain { margin-left: 7px; font-size: 12px; font-weight: 700; color: #8ef08e; }
+
+.decided-note {
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 211, 77, 0.45);
+  border-radius: 10px;
+  background: rgba(255, 211, 77, 0.10);
+  color: var(--accent);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* The champion panel at the end of a season. */
+.champion-panel {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 18px 26px;
+  border: 1px solid var(--team, var(--accent));
+  border-left: 8px solid var(--team, var(--accent));
+  border-radius: 14px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.07), rgba(0, 0, 0, 0.3));
+  max-width: 900px;
+}
+.champion-badge { width: 84px; height: 84px; flex: none; border-radius: 10px; }
+.champion-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  color: var(--accent);
+}
+.champion-name { font-size: clamp(24px, 3.6vh, 38px); font-weight: 900; line-height: 1.1; }
+.champion-points { margin-top: 4px; font-size: 15px; color: var(--muted); }
+.champion-second { margin-top: 8px; font-size: 13px; color: rgba(255, 255, 255, 0.75); }
+
+@media (max-width: 700px) {
+  .champion-panel { flex-direction: column; text-align: center; }
+  .standings-row { grid-template-columns: 36px minmax(120px, 1.4fr) 1fr 76px; }
+}
 
 /* ---------------------------- loading ------------------------------ */
 
@@ -395,5 +659,179 @@ html, body {
 @media (max-width: 1100px) {
   .results-table { overflow-x: auto; }
   .results-row { min-width: 1000px; }
+  .results-table.scoring .results-row { min-width: 1080px; }
   .actions { grid-auto-flow: row; }
 }
+
+/* Shown only when the browser refuses to save anything. */
+.storage-warning {
+  max-width: 640px;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 157, 77, 0.5);
+  border-radius: 10px;
+  background: rgba(255, 157, 77, 0.10);
+  color: #ffbe8a;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* ========================= touch controls ========================== */
+
+/*
+ * Only ever visible in mobile mode. The stick zone is the left half of the screen
+ * below the top HUD strip; the buttons sit bottom-right. Both are above the canvas
+ * but below the menus, so a menu always takes the taps.
+ */
+.touch-controls {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  display: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.touch-controls.on { display: block; }
+
+.touch-zone {
+  position: absolute;
+  left: 0;
+  top: 28%;
+  bottom: 0;
+  width: 52%;
+  touch-action: none;
+}
+
+.stick {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.stick-base,
+.stick-knob {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.stick-base {
+  width: 168px;
+  height: 168px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.10), rgba(0, 0, 0, 0.28));
+}
+.stick-knob {
+  width: 76px;
+  height: 76px;
+  border: 2px solid rgba(255, 211, 77, 0.9);
+  background: rgba(255, 211, 77, 0.35);
+  box-shadow: 0 0 22px rgba(255, 211, 77, 0.35);
+}
+
+.stick-hint {
+  position: absolute;
+  left: 26px;
+  bottom: 26px;
+  color: rgba(255, 255, 255, 0.45);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.5;
+  letter-spacing: 0.3px;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+}
+.stick-hint.faded { opacity: 0; }
+
+.touch-buttons {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  touch-action: none;
+}
+
+/* Big enough to hit without looking: the smallest is 78px across. */
+.touch-btn {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(10, 14, 20, 0.55);
+  color: #ffffff;
+  font-family: var(--font);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.08s ease, background 0.08s ease;
+}
+.touch-btn .btn-icon { font-size: 24px; line-height: 1; }
+.touch-btn .btn-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+
+.touch-btn.go {
+  width: 112px;
+  height: 112px;
+  border-color: rgba(142, 240, 142, 0.8);
+  background: rgba(142, 240, 142, 0.22);
+}
+.touch-btn.brake {
+  border-color: rgba(255, 143, 107, 0.8);
+  background: rgba(255, 143, 107, 0.20);
+}
+.touch-btn.cam {
+  width: 78px;
+  height: 78px;
+  border-color: rgba(255, 211, 77, 0.7);
+  background: rgba(255, 211, 77, 0.16);
+}
+.touch-btn.held {
+  transform: scale(0.94);
+  background: rgba(255, 255, 255, 0.34);
+}
+
+/* Short screens - a phone held sideways - get slightly smaller buttons. */
+@media (max-height: 420px) {
+  .touch-btn { width: 76px; height: 76px; }
+  .touch-btn.go { width: 92px; height: 92px; }
+  .touch-btn.cam { width: 66px; height: 66px; }
+  .stick-base { width: 140px; height: 140px; }
+  .stick-knob { width: 64px; height: 64px; }
+  .stick-hint { display: none; }
+}
+
+/* Turn the phone sideways: a racing game in portrait is barely playable. */
+.rotate-hint {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: none;
+  place-items: center;
+  text-align: center;
+  padding: 30px;
+  background: rgba(6, 8, 12, 0.95);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 20px;
+  line-height: 1.6;
+}
+body.mobile-mode .rotate-hint { display: none; }
+@media (orientation: portrait) {
+  body.mobile-mode .rotate-hint { display: grid; }
+}
+
+/* In mobile mode nothing on the page may scroll, bounce or zoom under a thumb. */
+body.mobile-mode,
+body.mobile-mode #ui {
+  touch-action: manipulation;
+  overscroll-behavior: none;
+}
+body.mobile-mode #scene,
+body.mobile-mode #hud { touch-action: none; }

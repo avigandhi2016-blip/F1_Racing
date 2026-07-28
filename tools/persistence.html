@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apex Grand Prix - saved players check</title>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    #out { padding: 24px; font-family: Consolas, monospace; font-size: 14px;
+           white-space: pre-wrap; line-height: 1.6; color: #eef2f6; }
+    .pass { color: #7cf07c; } .fail { color: #ff6b6b; }
+  </style>
+</head>
+<body>
+  <div id="ui"></div>
+  <div id="out">running…</div>
+  <script type="module">
+    /*
+     * Proves saved players really do survive the window being closed.
+     *
+     * This page uses the REAL browser storage, not a stand-in. Run it twice against
+     * the same browser profile directory:
+     *   ?step=write   creates a player and records a race
+     *   ?step=read    checks that player is still there, in a brand new window
+     *   ?step=clear   removes everything again
+     */
+    import { ProfileStore } from '../src/profiles.js';
+
+    const step = new URLSearchParams(location.search).get('step') || 'read';
+    const out = document.getElementById('out');
+    const lines = [];
+    const say = (ok, text) => {
+      lines.push(`<span class="${ok ? 'pass' : 'fail'}">${ok ? 'PASS' : 'FAIL'}</span>  ${text}`);
+      out.innerHTML = lines.join('\n');
+    };
+
+    // Is real storage even available here? (It is not on file:// URLs.)
+    let realStorage = false;
+    try {
+      localStorage.setItem('apex-probe', '1');
+      realStorage = localStorage.getItem('apex-probe') === '1';
+      localStorage.removeItem('apex-probe');
+    } catch { realStorage = false; }
+    say(realStorage, `browser storage available at ${location.origin}`);
+
+    const store = new ProfileStore();
+
+    if (step === 'clear') {
+      for (const p of [...store.list()]) store.remove(p.id);
+      say(store.list().length === 0, 'cleared all saved players');
+    } else if (step === 'write') {
+      for (const p of [...store.list()]) store.remove(p.id);
+      const avi = store.create('Avi');
+      store.rememberSettings(avi.id, { steering: 'calm', driverId: 'norris', laps: 7 });
+      store.recordRace(avi.id, {
+        trackId: 'austria', bestLap: 47.42, position: 1, tookFastestLap: true, practice: false,
+      });
+      store.setLastUsed(0, avi.id);
+      store.create('Sam');
+      say(store.list().length === 2, `wrote 2 players: ${store.list().map((p) => p.name).join(', ')}`);
+    } else {
+      // A brand new window, reading what the previous one saved.
+      const names = store.list().map((p) => p.name);
+      say(names.length === 2, `found ${names.length} saved player(s): ${names.join(', ') || 'none'}`);
+
+      const avi = store.list().find((p) => p.name === 'Avi');
+      say(!!avi, 'the player created in the previous window is still here');
+      if (avi) {
+        say(avi.settings.steering === 'calm' && avi.settings.driverId === 'norris'
+          && avi.settings.laps === 7, `their settings survived: ${JSON.stringify(avi.settings)}`);
+        say(avi.bestLaps.austria === 47.42, `their best lap survived: ${avi.bestLaps.austria}`);
+        say(avi.career.races === 1 && avi.career.wins === 1,
+          `their record survived: ${avi.career.races} race, ${avi.career.wins} win`);
+        say(store.lastUsed(0)?.name === 'Avi', 'the game remembers who played last');
+      }
+    }
+
+    const failed = lines.filter((l) => l.includes('FAIL')).length;
+    lines.push(`\n<b>${lines.length - failed}/${lines.length} passed</b>`);
+    out.innerHTML = lines.join('\n');
+    document.title = failed ? `FAILED ${failed}` : 'ALL PASSED';
+  </script>
+</body>
+</html>

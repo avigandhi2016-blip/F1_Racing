@@ -11,12 +11,63 @@
   <div id="ui"></div>
   <script type="module">
     // Renders one menu screen on its own, for checking layout.
-    //   ?screen=driver | title | track
+    //   ?screen=driver | title | track | profiles | profiles-empty | profiles-blocked
+    //         | event | event-saved | season | standings | champion
     import * as Screens from '../src/ui/screens.js';
+    import { ProfileStore } from '../src/profiles.js';
+    import { Championship } from '../src/championship.js';
+    import { allEntries } from '../src/data/teams.js';
+
     const which = new URLSearchParams(location.search).get('screen') || 'driver';
+
+    // A store with some made-up history, so the cards have something to show.
+    const mem = new Map();
+    const store = new ProfileStore({
+      // "blocked" pretends the browser refuses to save, to check the warning shows.
+      __apexMemoryOnly: which === 'profiles-blocked' || undefined,
+      getItem: (k) => mem.get(k) ?? null,
+      setItem: (k, v) => mem.set(k, v),
+      removeItem: (k) => mem.delete(k),
+    });
+
+    if (which !== 'profiles-empty') {
+      const avi = store.create('Avi');
+      store.recordRace(avi.id, { trackId: 'austria', bestLap: 47.42, position: 1, tookFastestLap: true, practice: false });
+      store.recordRace(avi.id, { trackId: 'monaco', bestLap: 61.08, position: 2, practice: false });
+      store.recordRace(avi.id, { trackId: 'italy', bestLap: 64.9, position: 3, practice: false });
+      const sam = store.create('Sam');
+      store.recordRace(sam.id, { trackId: 'austria', bestLap: 49.9, position: 6, practice: false });
+      store.create('Jamie');
+    }
+
+    /** A season part-way through, so the standings have something in them. */
+    function partSeason(rounds) {
+      const champ = new Championship({ laps: 3 });
+      const ids = allEntries().map((e) => e.driver.id);
+      for (let r = 0; r < rounds; r++) {
+        // Shuffle the order a little each race so the table is not a straight list.
+        const order = [...ids].sort(() => Math.random() - 0.5);
+        champ.recordRound(champ.nextTrackId, order.map((id, i) => ({ driverId: id, position: i + 1 })),
+          order[0]);
+      }
+      return champ;
+    }
+
     if (which === 'title') Screens.showTitle();
-    else if (which === 'track') Screens.showTrackSelect();
-    else Screens.showDriverSelect(0, [], 1);
+    else if (which === 'track') Screens.showTrackSelect(store.list().slice(0, 1));
+    else if (which === 'event') Screens.showEventSelect(null);
+    else if (which === 'event-saved') Screens.showEventSelect(partSeason(4));
+    else if (which === 'season') Screens.showSeasonSetup();
+    else if (which === 'standings') {
+      const champ = partSeason(4);
+      Screens.showStandings(champ, {
+        justRaced: champ.results[3].trackId,
+        playerDriverIds: ['norris'],
+      });
+    } else if (which === 'champion') {
+      Screens.showStandings(partSeason(9), { playerDriverIds: ['norris'] });
+    } else if (which.startsWith('profiles')) Screens.showProfileSelect(store, 0, 2, []);
+    else Screens.showDriverSelect(0, [], 1, store.list()[0]);
   </script>
 </body>
 </html>

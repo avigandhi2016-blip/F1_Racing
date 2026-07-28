@@ -117,6 +117,23 @@ const pressKey = (key) => {
   }
 };
 
+/**
+ * Steps the highlight along with the arrow keys until it lands on a particular card,
+ * then presses Enter.
+ *
+ * Screens that mix a settings row with a grid of cards do not start focused on the
+ * grid, and where the highlight starts depends on the remembered setting - so a test
+ * that hard-codes "press down once" is testing the setting, not the screen.
+ */
+function chooseCard(pred, { key = 'ArrowRight', max = 30 } = {}) {
+  for (let i = 0; i < max; i++) {
+    const card = uiRoot.find((e) => pred(e) && e.classList.contains('focused'));
+    if (card) { pressKey('Enter'); return card; }
+    pressKey(key);
+  }
+  throw new Error('never reached the card being looked for');
+}
+
 /* ------------------------------ tests ------------------------------ */
 
 const results = [];
@@ -137,7 +154,8 @@ const { buildTrackMeshes, buildEnvironment, terrainHeightField, terrainGrid, TER
   await import('../src/track/trackMesh.js');
 const { CameraRig, VIEWS } = await import('../src/render/cameras.js');
 const { Hud } = await import('../src/ui/hud.js');
-const { RaceState, PHASE, PHYSICS_DT } = await import('../src/race/raceState.js');
+const { RaceState, PHASE, PHYSICS_DT, STRANDED_SECONDS, STRANDED_DISTANCE } =
+  await import('../src/race/raceState.js');
 const { AIDriver } = await import('../src/ai/aiDriver.js');
 const { ReplayManager, REPLAY_DURATION } = await import('../src/replay/replayManager.js');
 const Screens = await import('../src/ui/screens.js');
@@ -147,6 +165,10 @@ const { Vehicle, ASSIST_PRESETS, STEERING_LEVELS, playerAssist, DEFAULT_STEERING
 const { computeViewports, isSideBySide } = await import('../src/ui/layout.js');
 const { RACE_LENGTHS } = await import('../src/race/raceState.js');
 const { driveLaps } = await import('./keyboardDriver.mjs');
+const { ProfileStore, ordinal } = await import('../src/profiles.js');
+const { Championship, POINTS, FASTEST_LAP_POINT, roundFromRace } =
+  await import('../src/championship.js');
+const { teamName, driverName } = await import('../src/data/teams.js');
 const THREE = await import('../vendor/three.module.js');
 
 const track = new Track(findTrack(TRACKS[0].id));
@@ -642,7 +664,7 @@ check('the default steering setting cannot be spun on a keyboard', () => {
  * slowly - which is exactly what happened while this was being built.
  */
 check('marshals only recover cars that are actually stuck', () => {
-  let calls = 0, suspicious = 0, worst = 0;
+  let calls = 0, suspicious = 0, worst = 0, worstMoved = 0;
   for (const id of ['austria', 'usa', 'canada']) {
     const t2 = new Track(findTrack(id));
     const race = new RaceState(t2, {
@@ -651,8 +673,12 @@ check('marshals only recover cars that are actually stuck', () => {
         if (e.type !== 'recovered') return;
         calls++;
         worst = Math.max(worst, e.speedBefore);
-        // Anything still carrying speed was not stuck.
-        if (e.speedBefore > 25) suspicious++;
+        // Judged on movement, exactly as the rule is: a car can be shoved up to a
+        // fair speed in the last instant of a window it spent going nowhere, so the
+        // speed reading on its own proves nothing either way.
+        const moved = Math.max(e.movedAlongLap, e.movedThroughWorld / 1.5);
+        worstMoved = Math.max(worstMoved, moved);
+        if (moved > STRANDED_DISTANCE) suspicious++;
       },
     });
     for (const car of race.cars) if (!car.ai) car.ai = new AIDriver(car, t2);
@@ -666,10 +692,12 @@ check('marshals only recover cars that are actually stuck', () => {
     // race and being lapped is normal, and made this test fail at random.
   }
   if (suspicious > 0) {
-    throw new Error(`${suspicious} of ${calls} recoveries lifted a car still doing `
-      + `over 25 km/h (fastest ${worst.toFixed(0)} km/h)`);
+    throw new Error(`${suspicious} of ${calls} recoveries lifted a car that had moved `
+      + `up to ${worstMoved.toFixed(1)} m, more than the ${STRANDED_DISTANCE} m allowed`);
   }
-  return `${calls} recoveries over 3 races, none above ${worst.toFixed(0)} km/h`;
+  return `${calls} recoveries over 3 races, none having moved more than `
+    + `${worstMoved.toFixed(1)} m in ${STRANDED_SECONDS} s (fastest snapshot `
+    + `${worst.toFixed(0)} km/h)`;
 });
 
 check('the calm settings are much harder to spin, but not impossible', () => {
@@ -696,16 +724,251 @@ check('the calm settings are much harder to spin, but not impossible', () => {
     + 'deliberately terrible driving';
 });
 
+/* ---------------------------- profiles ------------------------------ */
+
+/** A stand-in for the browser's storage, so saving can be tested from node. */
+function fakeStorage() {
+  const mem = new Map();
+  return {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+    _mem: mem,
+  };
+}
+
+check('profiles can be added, listed and removed', () => {
+  const storage = fakeStorage();
+  const store = new ProfileStore(storage);
+  if (store.list().length !== 0) throw new Error('should start with nobody saved');
+
+  const avi = store.create('Avi');
+  const sam = store.create('  Sam  ');          // whitespace tidied away
+  if (!avi || !sam) throw new Error('could not create a profile');
+  if (sam.name !== 'Sam') throw new Error(`name not tidied: "${sam.name}"`);
+  if (store.create('')) throw new Error('an empty name should be refused');
+
+  // Two people with the same name would be impossible to tell apart.
+  const second = store.create('Avi');
+  if (second.name === avi.name) throw new Error('duplicate names not separated');
+
+  if (store.list().length !== 3) throw new Error('wrong number of profiles');
+  store.remove(second.id);
+  if (store.list().length !== 2) throw new Error('remove did not work');
+  if (store.get(second.id)) throw new Error('removed profile still found');
+
+  return `3 added, 1 removed, duplicate became "${second.name}"`;
+});
+
+check('a profile remembers settings and survives a restart', () => {
+  const storage = fakeStorage();
+  const store = new ProfileStore(storage);
+  const avi = store.create('Avi');
+  store.rememberSettings(avi.id, { steering: 'calm', driverId: 'norris', laps: 7 });
+  store.setLastUsed(0, avi.id);
+
+  // A brand new store reading the same storage is exactly what happens when the
+  // game is closed and opened again.
+  const reopened = new ProfileStore(storage);
+  const same = reopened.list().find((p) => p.name === 'Avi');
+  if (!same) throw new Error('profile did not survive the restart');
+  if (same.settings.steering !== 'calm' || same.settings.driverId !== 'norris'
+      || same.settings.laps !== 7) {
+    throw new Error(`settings lost: ${JSON.stringify(same.settings)}`);
+  }
+  if (reopened.lastUsed(0)?.name !== 'Avi') throw new Error('last-used player lost');
+
+  // And a corrupt save must never stop the game loading.
+  storage.setItem('apex-grand-prix.profiles', '{not json at all');
+  const recovered = new ProfileStore(storage);
+  if (recovered.list().length !== 0) throw new Error('corrupt save not handled');
+
+  return 'settings kept across a restart, corrupt save recovers cleanly';
+});
+
+check('best laps only improve, and career totals add up', () => {
+  const store = new ProfileStore(fakeStorage());
+  const p = store.create('Avi');
+
+  const first = store.recordRace(p.id, {
+    trackId: 'austria', bestLap: 48.5, position: 1, tookFastestLap: true, practice: false,
+  });
+  if (!first.personalBest) throw new Error('first lap should be a personal best');
+
+  const slower = store.recordRace(p.id, {
+    trackId: 'austria', bestLap: 49.9, position: 3, practice: false,
+  });
+  if (slower.personalBest) throw new Error('a slower lap must not count as a best');
+  if (store.bestLap(p.id, 'austria') !== 48.5) throw new Error('best lap was overwritten');
+
+  const faster = store.recordRace(p.id, {
+    trackId: 'austria', bestLap: 47.1, position: 5, practice: false,
+  });
+  if (!faster.personalBest) throw new Error('a faster lap should be a personal best');
+  if (faster.previousBest !== 48.5) throw new Error('previous best not reported');
+
+  // A different circuit keeps its own time.
+  store.recordRace(p.id, { trackId: 'monaco', bestLap: 61.2, position: 2, practice: false });
+  if (store.bestLap(p.id, 'monaco') !== 61.2) throw new Error('per-circuit times mixed up');
+
+  // Practice sets times but is not a race.
+  store.recordRace(p.id, { trackId: 'austria', bestLap: 46.0, position: 1, practice: true });
+
+  const c = store.get(p.id).career;
+  if (c.races !== 4) throw new Error(`races ${c.races}, expected 4 (practice excluded)`);
+  if (c.wins !== 1) throw new Error(`wins ${c.wins}, expected 1`);
+  if (c.podiums !== 3) throw new Error(`podiums ${c.podiums}, expected 3`);
+  if (c.fastestLaps !== 1) throw new Error(`fastest laps ${c.fastestLaps}, expected 1`);
+  if (c.bestFinish !== 1) throw new Error(`best finish ${c.bestFinish}, expected 1`);
+  if (c.practiceLaps !== 1) throw new Error('practice lap not counted');
+  if (store.bestLap(p.id, 'austria') !== 46.0) throw new Error('practice lap should set a time');
+
+  return `${c.races} races, ${c.wins} win, ${c.podiums} podiums, best lap 46.000`;
+});
+
+check('the who-is-playing screen lists people and can add one', () => {
+  const store = new ProfileStore(fakeStorage());
+  store.create('Avi');
+  store.create('Sam');
+
+  const p = Screens.showProfileSelect(store, 0, 2, []);
+  const cards = uiRoot.countAll((e) => e.classList.contains('profile-card'));
+  // Two people plus the "Add player" card.
+  if (cards !== 3) throw new Error(`expected 3 cards, got ${cards}`);
+  const input = uiRoot.find((e) => e.classList.contains('name-input'));
+  if (!input) throw new Error('no name box to type into');
+
+  pressKey('Enter');
+  return p.then((chosen) => {
+    if (!chosen || !chosen.id) throw new Error('no profile came back');
+    if (store.lastUsed(0)?.id !== chosen.id) throw new Error('choice not remembered');
+    return `2 people listed plus Add player, picked "${chosen.name}"`;
+  });
+});
+
+check('the second player cannot take the first player\'s profile', () => {
+  const store = new ProfileStore(fakeStorage());
+  const avi = store.create('Avi');
+  store.create('Sam');
+
+  const p = Screens.showProfileSelect(store, 1, 2, [avi.id]);
+  const taken = uiRoot.countAll((e) => e.classList.contains('taken'));
+  if (taken !== 1) throw new Error(`expected 1 profile marked as playing, got ${taken}`);
+  pressKey('Enter');
+  return p.then((chosen) => {
+    if (chosen.id === avi.id) throw new Error('player 2 took player 1\'s profile');
+    return `"${chosen.name}" chosen, "Avi" shown as already playing`;
+  });
+});
+
 /* --------------------------- menu screens --------------------------- */
 
 check('title screen builds and responds to Enter', () => {
-  const p = Screens.showTitle();
+  const p = Screens.showTitle('desktop');
+  // 1 player, 2 players, and a way back to the device screen.
   const cards = uiRoot.countAll((e) => e.classList.contains('mode-card'));
-  if (cards !== 2) throw new Error(`expected 2 mode cards, got ${cards}`);
+  if (cards !== 3) throw new Error(`expected 3 mode cards, got ${cards}`);
   pressKey('Enter');
   return p.then((mode) => {
     if (mode !== 1) throw new Error(`expected mode 1, got ${mode}`);
-  }).then(() => '2 modes, Enter selects 1 Player');
+  }).then(() => '1 player, 2 players and change device; Enter selects 1 Player');
+});
+
+/* ------------------------- device and touch ------------------------- */
+
+check('the device screen comes first and offers desktop and mobile', () => {
+  const p = Screens.showDeviceSelect('desktop');
+  const cards = uiRoot.countAll((e) => e.classList.contains('device-card'));
+  if (cards !== 2) throw new Error(`expected 2 device cards, got ${cards}`);
+  const titles = [];
+  uiRoot.countAll((e) => {
+    if (e.classList.contains('card-title')) titles.push(e.textContent);
+    return false;
+  });
+  if (!titles.includes('Desktop') || !titles.includes('Mobile')) {
+    throw new Error(`cards are "${titles.join('", "')}"`);
+  }
+  pressKey('Enter');
+  return p.then((device) => {
+    if (device !== 'desktop') throw new Error(`expected desktop, got "${device}"`);
+    return `two devices offered: ${titles.join(', ')}`;
+  });
+});
+
+check('the device screen starts on whichever device was suggested', () => {
+  const p = Screens.showDeviceSelect('mobile');
+  pressKey('Enter');
+  return p.then((device) => {
+    if (device !== 'mobile') throw new Error(`expected mobile, got "${device}"`);
+    return 'a touchscreen starts highlighted on Mobile';
+  });
+});
+
+check('mobile is one player and can get back to the device screen', () => {
+  const p = Screens.showTitle('mobile');
+  const cards = uiRoot.countAll((e) => e.classList.contains('mode-card'));
+  if (cards !== 2) throw new Error(`expected 2 cards on mobile, got ${cards}`);
+  // No two-player card: one screen, one pair of thumbs.
+  let found2 = false;
+  uiRoot.countAll((e) => {
+    if (e.classList.contains('card-title') && /2 Players/.test(e.textContent)) found2 = true;
+    return false;
+  });
+  if (found2) throw new Error('mobile should not offer two players');
+
+  pressKey('ArrowRight');
+  pressKey('Enter');
+  return p.then((mode) => {
+    if (mode !== 'device') throw new Error(`second card returned "${mode}", expected device`);
+    return 'start racing plus change device, and no two-player option';
+  });
+});
+
+/**
+ * The touch controls have to produce exactly what the keyboard produces, because the
+ * rest of the game cannot tell the difference and must not have to.
+ */
+check('touch controls read like a keyboard, and combine with one', () => {
+  const input = new InputManager();
+
+  // A stand-in for the on-screen controls: the same two methods the real ones expose.
+  const stick = { value: null, camera: false };
+  input.alternate = {
+    read: () => stick.value,
+    cameraPressed: () => { const c = stick.camera; stick.camera = false; return c; },
+  };
+
+  // Nothing touched: the keyboard still works exactly as before.
+  let out = input.driveInput(0, 1);
+  if (out.throttle !== 0 || out.steer !== 0) throw new Error('idle input is not neutral');
+
+  // Dragging the stick right must steer right, the same direction D does.
+  stick.value = { throttle: 0.8, brake: 0, steer: -0.6 };
+  out = input.driveInput(0, 1);
+  input.keyDown('d');
+  const keyRight = input.driveInput(0, 1);
+  input.keyUp('d');
+  if (Math.sign(out.steer) !== Math.sign(keyRight.steer)) {
+    throw new Error(`stick right steers ${out.steer}, D steers ${keyRight.steer} - opposite ways`);
+  }
+  if (Math.abs(out.throttle - 0.8) > 1e-9) throw new Error('throttle did not come through');
+
+  // Holding the accelerator button as well must not exceed full throttle.
+  stick.value = { throttle: 1, brake: 0, steer: 1.4 };
+  out = input.driveInput(0, 1);
+  if (out.throttle > 1 || out.steer > 1) throw new Error('touch input was not clamped');
+
+  // The camera button is edge-triggered, exactly like the key.
+  stick.camera = true;
+  if (!input.cameraPressed(0, 1)) throw new Error('camera button did nothing');
+  if (input.cameraPressed(0, 1)) throw new Error('camera button repeated while held');
+
+  // Player 2 never gets the touch controls - mobile is one player.
+  stick.value = { throttle: 1, brake: 0, steer: 1 };
+  const p2 = input.driveInput(1, 2);
+  if (p2.throttle !== 0) throw new Error('touch input leaked into player 2');
+
+  return 'stick and buttons match the keyboard, clamp correctly, and stay with player 1';
 });
 
 check('driver select excludes an already-taken driver', () => {
@@ -869,15 +1132,20 @@ check('pit stops happen on the right lap, for every car', () => {
     if (race.phase !== PHASE.FINISHED) throw new Error(`${option.laps}-lap race never finished`);
 
     const expected = option.pitLap === null ? 0 : 1;
+    let stillInPits = 0;
     for (const car of race.cars) {
       if (car.pitStops !== expected) {
         throw new Error(`${option.laps} laps: ${car.driver.code} made ${car.pitStops} `
           + `stops, expected ${expected}`);
       }
-      // Nobody may be left stuck in the pit lane at the end.
-      if (car.pitState) throw new Error(`${car.driver.code} never left the pits`);
+      // A car may still be IN the pit lane when the flag falls - the race ends with
+      // the winner, and in a 3-lap race the stop is a big slice of the distance. What
+      // must never happen is a car left stuck there with the stop unfinished, and
+      // pitStops above already proves the stop itself completed.
+      if (car.pitState) stillInPits++;
     }
-    notes.push(`${option.laps} laps: ${expected} stop each`);
+    notes.push(`${option.laps} laps: ${expected} stop each`
+      + (stillInPits ? ` (${stillInPits} still in the lane at the flag)` : ''));
   }
   return notes.join(', ');
 });
@@ -895,11 +1163,306 @@ check('results screen lists all 14 cars with every required stat', () => {
   return p.then((a) => `14 rows, action "${a}"`);
 });
 
+/**
+ * Regression guard for a misleading result: the race stops the moment the leader
+ * crosses the line, so almost everybody is still on their final lap when it does.
+ * Comparing lap counters therefore called a car five seconds behind "+1 lap".
+ * Being a lap down has to be measured in metres.
+ */
+check('a car just behind the leader is not shown as a lap down', () => {
+  const rows = race.results();
+  const leader = rows[0];
+  if (leader.lapsDown !== 0) throw new Error('the winner cannot be a lap down');
+
+  const close = rows.filter((r) => r.position > 1
+    && r.totalTime - leader.totalTime < track.length / 60);
+  if (!close.length) throw new Error('no car finished within a lap of the winner to check');
+  for (const r of close) {
+    if (r.lapsDown !== 0) {
+      throw new Error(`${r.driver.code} finished `
+        + `${(r.totalTime - leader.totalTime).toFixed(1)}s behind but reads as `
+        + `${r.lapsDown} lap(s) down`);
+    }
+  }
+
+  // And a car genuinely a lap behind must still be reported as such. Measured on the
+  // frozen classification distance, the same figure the display uses - a finished car
+  // carries on driving, so its live progress is not comparable with anyone else's.
+  const behind = rows.find((r) => r.distance < leader.distance - track.length);
+  if (behind && behind.lapsDown < 1) {
+    throw new Error(`${behind.driver.code} is over a lap behind but reads as ${behind.lapsDown}`);
+  }
+
+  const lapped = rows.filter((r) => r.lapsDown >= 1).length;
+  return `${close.length} car(s) within a lap read as on the lead lap, ${lapped} genuinely lapped`;
+});
+
+/* --------------------------- championship --------------------------- */
+
+/** Builds a made-up race result: driver ids in finishing order. */
+function finishingOrder(order) {
+  return order.map((driverId, i) => ({ driverId, position: i + 1 }));
+}
+
+/** The 14 driver ids, in team order. */
+const ALL_DRIVER_IDS = allEntries().map((e) => e.driver.id);
+
+check('a championship scores every race the way the points table says', () => {
+  const champ = new Championship({ laps: 3 });
+  if (champ.total !== 9) throw new Error(`expected 9 rounds, got ${champ.total}`);
+  if (champ.round !== 1 || champ.done !== 0) throw new Error('a new season should start at round 1');
+  if (champ.nextTrackId !== TRACKS[0].id) throw new Error('round 1 is not the first circuit');
+
+  // Race 1: the field finishes in the order the drivers are listed, and the winner
+  // also sets the fastest lap.
+  champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), ALL_DRIVER_IDS[0]);
+
+  const rows = champ.standings();
+  if (rows[0].points !== 26) throw new Error(`winner scored ${rows[0].points}, expected 25 + 1`);
+  if (rows[1].points !== 18) throw new Error(`second scored ${rows[1].points}, expected 18`);
+  if (rows[9].points !== 1) throw new Error(`tenth scored ${rows[9].points}, expected 1`);
+  if (rows[10].points !== 0) throw new Error('eleventh should score nothing');
+
+  const total = rows.reduce((sum, r) => sum + r.points, 0);
+  const expected = POINTS.reduce((a, b) => a + b, 0) + FASTEST_LAP_POINT;
+  if (total !== expected) throw new Error(`total points ${total}, expected ${expected}`);
+
+  // The fastest lap point only counts inside the top ten.
+  const outside = new Championship({ laps: 3 });
+  outside.recordRound(outside.nextTrackId, finishingOrder(ALL_DRIVER_IDS), ALL_DRIVER_IDS[13]);
+  const backmarker = outside.standings().find((r) => r.driver.id === ALL_DRIVER_IDS[13]);
+  if (backmarker.points !== 0) {
+    throw new Error(`14th place scored ${backmarker.points} for the fastest lap`);
+  }
+
+  return `25-18-15…1 plus 1 for the fastest lap, ${total} points shared out per race`;
+});
+
+check('team points are the two drivers added together', () => {
+  const champ = new Championship({ laps: 3 });
+  champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), null);
+
+  const drivers = champ.standings();
+  for (const row of champ.teamStandings()) {
+    const mine = drivers.filter((d) => d.team.id === row.team.id);
+    if (mine.length !== 2) throw new Error(`${row.team.id} has ${mine.length} drivers`);
+    const sum = mine.reduce((s, d) => s + d.points, 0);
+    if (row.points !== sum) {
+      throw new Error(`${row.team.id}: table says ${row.points}, drivers add up to ${sum}`);
+    }
+  }
+
+  const table = champ.teamStandings();
+  // Drivers 1 and 2 are the same team, so they must lead on 25 + 18.
+  if (table[0].points !== 43) throw new Error(`leaders on ${table[0].points}, expected 43`);
+  if (table.length !== TEAMS.length) throw new Error('not every team is listed');
+  return `${TEAMS.length} teams, leaders on ${table[0].points} after one race`;
+});
+
+check('a level championship is split by who won more races', () => {
+  const champ = new Championship({ laps: 3 });
+  const [a, b] = ALL_DRIVER_IDS;
+
+  // Two races, reversed: both drivers end on 25 + 18 = 43.
+  champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), null);
+  const swapped = [b, a, ...ALL_DRIVER_IDS.slice(2)];
+  champ.recordRound(champ.nextTrackId, finishingOrder(swapped), null);
+
+  const rows = champ.standings();
+  if (rows[0].points !== rows[1].points) throw new Error('these two should be level on points');
+  if (rows[0].wins !== 1 || rows[1].wins !== 1) throw new Error('one win each expected');
+
+  // Now a third race where A wins again: A must move ahead.
+  champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), null);
+  const after = champ.standings();
+  if (after[0].driver.id !== a) throw new Error('the driver with more wins is not top');
+
+  // Level on points AND on wins goes to whoever has more second places.
+  const tie = new Championship({ laps: 3 });
+  tie.recordRound(tie.nextTrackId, finishingOrder(ALL_DRIVER_IDS), null);
+  const third = ALL_DRIVER_IDS[2];
+  // b finishes 2nd twice, third finishes 3rd twice, both without a win: b leads.
+  const order2 = [a, b, third, ...ALL_DRIVER_IDS.slice(3)];
+  tie.recordRound(tie.nextTrackId, finishingOrder(order2), null);
+  const rank = tie.standings();
+  if (rank[1].driver.id !== b) throw new Error('countback on second places is wrong');
+
+  return 'points, then wins, then second places - the real countback';
+});
+
+check('a season can be closed and picked up again', () => {
+  const store = new ProfileStore(fakeStorage());
+  const champ = new Championship({ laps: 3 });
+  champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), ALL_DRIVER_IDS[0]);
+  champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), ALL_DRIVER_IDS[0]);
+  store.saveChampionship(champ.toJSON());
+
+  // Closing and reopening the game is a brand new store over the same storage.
+  const reopened = new ProfileStore(store.storage);
+  const restored = Championship.from(reopened.championship());
+  if (!restored) throw new Error('the saved season did not come back');
+  if (restored.laps !== 3) throw new Error(`race length lost: ${restored.laps}`);
+  if (restored.done !== 2) throw new Error(`${restored.done} rounds restored, expected 2`);
+  if (restored.round !== 3) throw new Error('next round is wrong');
+  if (restored.nextTrackId !== TRACKS[2].id) throw new Error('wrong circuit next');
+
+  const before = champ.standings()[0];
+  const after = restored.standings()[0];
+  if (before.points !== after.points || before.driver.id !== after.driver.id) {
+    throw new Error('standings changed across the restart');
+  }
+
+  // Rubbish in storage must not stop the game loading.
+  if (Championship.from(null)) throw new Error('null should not restore');
+  if (Championship.from({ version: 99, rounds: ['austria'] })) {
+    throw new Error('a future format should be ignored');
+  }
+
+  reopened.clearChampionship();
+  if (new ProfileStore(store.storage).championship()) throw new Error('season not cleared');
+
+  return `2 of 9 races kept across a restart, leader on ${after.points} points`;
+});
+
+check('the championship ends with the team on the most points', () => {
+  const champ = new Championship({ laps: 3 });
+  const winners = allEntries()[0];          // both Mercedes cars, every race
+
+  for (let round = 0; round < 9; round++) {
+    if (champ.complete) throw new Error(`season ended early, after ${round} rounds`);
+    champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), ALL_DRIVER_IDS[0]);
+  }
+  if (!champ.complete) throw new Error('9 races run but the season is not complete');
+  if (champ.nextTrackId !== null) throw new Error('a finished season still wants another race');
+
+  const team = champ.championTeam();
+  const driver = champ.championDriver();
+  if (team.team.id !== winners.team.id) throw new Error(`wrong champion: ${team.team.id}`);
+  if (driver.driver.id !== ALL_DRIVER_IDS[0]) throw new Error('wrong drivers champion');
+  if (team.points !== 9 * (25 + 1 + 18)) throw new Error(`champion on ${team.points} points`);
+  if (!champ.decided()) throw new Error('a finished season must read as decided');
+
+  // Nine different circuits, each raced once.
+  const raced = new Set(champ.results.map((r) => r.trackId));
+  if (raced.size !== 9) throw new Error(`${raced.size} different circuits raced, expected 9`);
+
+  return `${teamName(team.team)} champions on ${team.points}, `
+    + `${driverName(driver.driver)} takes the drivers' title`;
+});
+
+check('the championship screens build and lead from one race to the next', () => {
+  const champ = new Championship({ laps: 3 });
+
+  // What are we racing?
+  const event = Screens.showEventSelect(null);
+  const eventCards = uiRoot.countAll((e) => e.classList.contains('event-card'));
+  if (eventCards !== 2) throw new Error(`expected 2 choices, got ${eventCards}`);
+  pressKey('Enter');
+
+  // The same screen with a saved season offers a third card to carry on with.
+  champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), ALL_DRIVER_IDS[0]);
+  const resume = Screens.showEventSelect(champ);
+  const withSaved = uiRoot.countAll((e) => e.classList.contains('event-card'));
+  if (withSaved !== 3) throw new Error(`expected 3 choices with a saved season, got ${withSaved}`);
+  pressKey('Enter');
+
+  // Season setup: the race lengths, minus practice, plus the nine-race calendar.
+  const setup = Screens.showSeasonSetup();
+  const calendarItems = uiRoot.countAll((e) => e.classList.contains('calendar-item'));
+  if (calendarItems !== 9) throw new Error(`calendar shows ${calendarItems} races, expected 9`);
+  const lengthCards = uiRoot.countAll((e) => e.classList.contains('setting-option'));
+  const expectedLengths = RACE_LENGTHS.filter((r) => !r.practice).length;
+  if (lengthCards !== expectedLengths) {
+    throw new Error(`${lengthCards} race lengths offered, expected ${expectedLengths}`);
+  }
+  // Pick the 3-lap season, then walk the highlight along to "Start the season".
+  // Choosing a length stays on the screen, which is what lets both happen in turn.
+  chooseCard((e) => e.classList.contains('setting-option')
+    && e.children.some((c) => c.textContent === '3 laps'));
+  chooseCard((e) => e.classList.contains('action-card'));
+
+  // Standings: a row per team and a row per driver, plus the two table headers.
+  const standings = Screens.showStandings(champ, {
+    justRaced: TRACKS[0].id,
+    playerDriverIds: [ALL_DRIVER_IDS[0]],
+  });
+  const rows = uiRoot.countAll((e) => e.classList.contains('standings-row')) - 2;
+  if (rows !== TEAMS.length + 14) {
+    throw new Error(`${rows} standings rows, expected ${TEAMS.length + 14}`);
+  }
+  if (!uiRoot.countAll((e) => e.classList.contains('s-gain'))) {
+    throw new Error('no "+points" markers from the race just run');
+  }
+  pressKey('Enter');
+
+  return Promise.all([event, resume, setup, standings]).then(([e, r, s, next]) => {
+    if (e !== 'season') throw new Error(`first choice was "${e}", expected the championship`);
+    if (r !== 'resume') throw new Error(`with a season saved, the first card should resume, got "${r}"`);
+    if (s.laps !== 3) throw new Error(`season setup returned ${s.laps} laps, expected 3`);
+    if (next !== 'next') throw new Error(`standings returned "${next}", expected the next race`);
+    return `event choice "${e}", resume "${r}", ${s.laps}-lap season, then "${next}"`;
+  });
+});
+
+check('the season is over screen crowns the champions', () => {
+  const champ = new Championship({ laps: 3 });
+  for (let round = 0; round < 9; round++) {
+    champ.recordRound(champ.nextTrackId, finishingOrder(ALL_DRIVER_IDS), ALL_DRIVER_IDS[0]);
+  }
+  const p = Screens.showStandings(champ, { playerDriverIds: [] });
+  const panel = uiRoot.find((e) => e.classList.contains('champion-panel'));
+  if (!panel) throw new Error('no champion panel on the final screen');
+  const name = uiRoot.find((e) => e.classList.contains('champion-name'));
+  if (name.textContent !== teamName(champ.championTeam().team)) {
+    throw new Error(`champion shown as "${name.textContent}"`);
+  }
+  const buttons = uiRoot.countAll((e) => e.classList.contains('action-card'));
+  if (buttons !== 1) throw new Error(`${buttons} buttons on the final screen, expected 1`);
+  pressKey('Enter');
+  return p.then((a) => `"${name.textContent}" crowned, action "${a}"`);
+});
+
+check('a finished championship round shows the points on the results screen', () => {
+  const champ = new Championship({ laps: 3 });
+  const { rows, fastestDriverId } = roundFromRace(race);
+  if (rows.length !== 14) throw new Error(`${rows.length} finishers, expected 14`);
+  champ.recordRound(champ.nextTrackId, rows, fastestDriverId);
+
+  const p = Screens.showResults(race, track, { canReplay: true, championship: champ });
+  const scored = uiRoot.countAll((e) => e.classList.contains('scored'));
+  if (scored !== 10 && scored !== 11) {
+    throw new Error(`${scored} cars shown as scoring, expected the top 10`);
+  }
+  // A championship round cannot be re-run, so "race again" must not be offered.
+  const actions = uiRoot.countAll((e) => e.classList.contains('action-card'));
+  if (actions !== 2) throw new Error(`${actions} buttons, expected points and replay only`);
+  pressKey('Enter');
+  return p.then((a) => `top 10 marked with points, action "${a}"`);
+});
+
 /* ----------------------------- report ------------------------------ */
+
+/**
+ * A screen test that never resolves used to hang the whole run with nothing but a
+ * warning from node, which says nothing about which test it was. Time each one out
+ * and report it as an ordinary failure instead.
+ */
+function withTimeout(promise, name, ms = 8000) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`timed out after ${ms / 1000}s - the screen never resolved`)), ms);
+      promise.then(() => clearTimeout(timer), () => clearTimeout(timer));
+    }),
+  ]);
+}
 
 const settled = await Promise.all(results.map(async (r) => {
   if (r.ok && r.detail instanceof Promise) {
-    try { r.detail = await r.detail; } catch (e) { r.ok = false; r.detail = e.message; }
+    try {
+      r.detail = await withTimeout(r.detail, r.name);
+    } catch (e) { r.ok = false; r.detail = e.message; }
   }
   return r;
 }));
