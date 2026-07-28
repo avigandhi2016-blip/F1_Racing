@@ -7,7 +7,7 @@
  */
 import { Vehicle, SURFACE_GRIP, SURFACE_DRAG, ASSIST_PRESETS, playerAssist } from '../physics/vehicle.js';
 import { AIDriver } from '../ai/aiDriver.js';
-import { allEntries } from '../data/teams.js';
+import { fieldWithCustoms } from '../data/teams.js';
 
 export const PHYSICS_DT = 1 / 120;
 const SNAPSHOT_HZ = 20;
@@ -165,11 +165,21 @@ export class RaceState {
     this.accumulator = 0;
 
     /* --- build the 14-car field --- */
-    const pool = allEntries();
+    //
+    // A player may be driving a custom driver they have won. That driver takes a seat
+    // at their team, so the grid stays at 14, and it is only ever driven by the person
+    // whose prize it was - the AI pool is built from what is left after the players
+    // have chosen, and a custom driver is always chosen.
+    const customs = options.players.map((p) => p.custom).filter(Boolean);
     const chosen = options.players.map((p) => p.driverId);
+    const pool = fieldWithCustoms(customs, chosen);
     const playerEntries = chosen.map((id) => pool.find((e) => e.driver.id === id));
-    // AI take every driver the players did not pick (spec section 5).
-    const aiEntries = pool.filter((e) => !chosen.includes(e.driver.id));
+    if (playerEntries.some((e) => !e)) {
+      throw new Error('a chosen driver is not in the field');
+    }
+    // AI take every driver the players did not pick (spec section 5). A custom driver
+    // that somehow went unclaimed is dropped rather than handed to a bot.
+    const aiEntries = pool.filter((e) => !chosen.includes(e.driver.id) && !e.driver.custom);
 
     this.cars = [];
     playerEntries.forEach((e, i) => {

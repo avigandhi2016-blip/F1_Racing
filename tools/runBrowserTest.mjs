@@ -27,6 +27,7 @@ import { join } from 'node:path';
 const PAGES = {
   championshipFlow: 'tools/championshipFlow.html',
   mobileFlow: 'tools/mobileFlow.html',
+  prizeFlow: 'tools/prizeFlow.html',
   playthrough: 'tools/playthrough.html',
   browserTest: 'tools/browserTest.html',
   persistence: 'tools/persistence.html',

@@ -13,6 +13,8 @@
     // Renders one menu screen on its own, for checking layout.
     //   ?screen=driver | title | track | profiles | profiles-empty | profiles-blocked
     //         | event | event-saved | season | standings | champion
+    //         | prize | driver-custom
+    //         | celebrate-podium | celebrate-try | celebrate-champion
     import * as Screens from '../src/ui/screens.js';
     import { ProfileStore } from '../src/profiles.js';
     import { Championship } from '../src/championship.js';
@@ -53,7 +55,27 @@
       return champ;
     }
 
-    if (which === 'title') Screens.showTitle();
+    // Someone who has earned a prize, and someone holding a driver they made.
+    const winner = store.list()[0];
+    if (winner && which.startsWith('prize')) store.addPrizePoints(winner.id, 140);
+    if (winner && which === 'driver-custom') {
+      store.addPrizePoints(winner.id, 100);
+      store.makeCustomDriver(winner.id, { name: 'Blaze', teamId: 'ferrari' });
+    }
+
+    if (which === 'prize') Screens.showPrizeScreen(store.get(winner.id));
+    else if (which === 'driver-custom') Screens.showDriverSelect(0, [], 1, store.get(winner.id));
+    else if (which.startsWith('celebrate-')) {
+      const kind = which.slice('celebrate-'.length);
+      Screens.showCelebration(kind === 'try' ? 'try' : kind, {
+        subtitle: kind === 'champion'
+          ? 'Ferrari take the championship · +25 prize points'
+          : '2nd place · +5 prize points · 45 of 100 towards your own driver',
+      });
+      // Held on screen for looking at, rather than the usual three seconds.
+      setTimeout(() => {}, 0);
+    }
+    else if (which === 'title') Screens.showTitle();
     else if (which === 'track') Screens.showTrackSelect(store.list().slice(0, 1));
     else if (which === 'event') Screens.showEventSelect(null);
     else if (which === 'event-saved') Screens.showEventSelect(partSeason(4));

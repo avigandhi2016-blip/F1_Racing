@@ -140,3 +140,74 @@ export function findTeam(teamId) {
 export function findEntry(driverId) {
   return allEntries().find((e) => e.driver.id === driverId) || null;
 }
+
+/* ---------------------------- custom drivers ---------------------------- */
+
+/**
+ * Turns a saved custom driver into a driver the game can actually field.
+ *
+ * A custom driver is a prize, so it is quick - but not the quickest car on the grid.
+ * Beating Verstappen still has to be earned.
+ *
+ * @param custom { id, name, teamId } as stored on a profile
+ * @returns { team, driver } or null if the team no longer exists
+ */
+export function customEntry(custom) {
+  if (!custom) return null;
+  const team = findTeam(custom.teamId);
+  if (!team) return null;
+  const name = String(custom.name || 'Custom').slice(0, 14);
+  return {
+    team,
+    driver: {
+      id: custom.id,
+      name,
+      alias: name,                 // an invented name either way
+      code: driverCode(name),
+      number: 0,                   // nobody else runs 0
+      skill: 0.94,
+      aggression: 0.66,
+      consistency: 0.88,
+      helmet: 'crown',
+      custom: true,
+    },
+  };
+}
+
+/** Three letters for the timing screens, the way a real driver code is made. */
+export function driverCode(name) {
+  const letters = String(name).toUpperCase().replace(/[^A-Z]/g, '');
+  if (letters.length >= 3) return letters.slice(0, 3);
+  return (letters + 'XXX').slice(0, 3);
+}
+
+/**
+ * The 14 entries for a race, with any custom drivers put in.
+ *
+ * The grid stays at 14: a custom driver takes a seat at their team rather than
+ * being added on the end, so one of that team's regulars sits this one out. The
+ * regular who is dropped is the slower of the two, and never one a player is
+ * already driving.
+ *
+ * @param customs  [{ id, name, teamId }] - at most one per player
+ * @param claimed  driver ids the players have picked from the regular field
+ */
+export function fieldWithCustoms(customs = [], claimed = []) {
+  const entries = allEntries();
+  for (const custom of customs) {
+    const entry = customEntry(custom);
+    if (!entry) continue;
+
+    const seats = entries
+      .filter((e) => e.team.id === entry.team.id && !e.driver.custom
+        && !claimed.includes(e.driver.id))
+      .sort((a, b) => a.driver.skill - b.driver.skill);
+
+    // No spare seat at that team (both regulars are being driven by players), so the
+    // custom driver joins as an extra car rather than pushing somebody out.
+    const dropped = seats[0];
+    if (dropped) entries.splice(entries.indexOf(dropped), 1, entry);
+    else entries.push(entry);
+  }
+  return entries;
+}

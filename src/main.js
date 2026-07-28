@@ -22,7 +22,7 @@ import { driverName, teamName } from './data/teams.js';
 import * as Screens from './ui/screens.js';
 import { InputManager } from './input.js';
 import { computeViewports, isSideBySide, viewportSize, onViewportChange } from './ui/layout.js';
-import { ProfileStore } from './profiles.js';
+import { ProfileStore, ordinal as ordinalOf, PRIZE_COST } from './profiles.js';
 import { Championship, roundFromRace } from './championship.js';
 import { TouchControls } from './touch.js';
 
@@ -148,6 +148,9 @@ class Game {
         }
         this.profiles = profiles;
 
+        // Anyone who has earned a prize gets the chance to spend it before choosing.
+        for (let i = 0; i < mode; i++) await this.offerPrize(profiles[i]);
+
         // Single race or a championship? A saved season is offered here.
         const saved = Championship.from(this.store.championship());
         const event = await Screens.showEventSelect(saved);
@@ -155,12 +158,14 @@ class Game {
         const players = [];
         for (let i = 0; i < mode; i++) {
           const taken = players.map((p) => p.driverId);
-          players.push(await Screens.showDriverSelect(i, taken, mode, profiles[i]));
+          const profile = this.store.get(profiles[i].id) || profiles[i];
+          players.push(await Screens.showDriverSelect(i, taken, mode, profile));
         }
 
         if (event === 'single') {
           const { trackId, laps } = await Screens.showTrackSelect(profiles);
           this.rememberChoices(profiles, players, laps);
+          this.claimCustomDrivers(profiles, players, 'single');
           await this.startRace(mode, players, trackId, laps);
           continue;
         }
@@ -170,9 +175,12 @@ class Game {
         if (event === 'season') {
           const { laps } = await Screens.showSeasonSetup();
           champ = new Championship({ laps });
-          this.store.saveChampionship(champ.toJSON());
         }
         this.rememberChoices(profiles, players, champ.laps);
+        // A prize driver taken into a season stays for the whole season, so it is
+        // recorded with the season - a table loaded back later still knows them.
+        this.claimCustomDrivers(profiles, players, 'championship', champ);
+        this.store.saveChampionship(champ.toJSON());
         await this.runChampionship(mode, players, champ);
       } catch (err) {
         if (err && err.message === 'cancelled') continue; // Esc: go back a step
@@ -181,6 +189,33 @@ class Game {
         return;
       }
     }
+  }
+
+  /**
+   * Shows the prize screen when somebody has earned enough for a custom driver.
+   *
+   * Skipping is fine - the points stay banked. Once a driver has been made the screen
+   * stops appearing until it has been used up and another 100 points earned.
+   */
+  async offerPrize(profile) {
+    if (!this.store.canMakeCustomDriver(profile.id)) return;
+    const current = this.store.get(profile.id);
+    const choice = await Screens.showPrizeScreen(current);
+    if (choice) this.store.makeCustomDriver(profile.id, choice);
+  }
+
+  /**
+   * Notes that a prize driver has been taken out, and what for.
+   *
+   * A single race uses it up as soon as that race is over; a championship keeps it for
+   * the whole season. Either way it is only ever driven by the person who won it.
+   */
+  claimCustomDrivers(profiles, players, kind, champ = null) {
+    players.forEach((player, i) => {
+      if (!player.custom) return;
+      this.store.useCustomDriver(profiles[i].id, kind, champ ? champ.id : null);
+      champ?.addCustom(player.custom);
+    });
   }
 
   /** Remembers each person's choices, so next time is set up the way they like it. */
@@ -298,6 +333,10 @@ class Game {
       this.store.saveChampionship(champ.toJSON());
     }
 
+    // A beat between the flag and the table of numbers: how did it go, and confetti
+    // if it went well. Skipped for a practice lap, which has nobody to finish ahead of.
+    if (!this.race.practice) await this.celebrateRace(playerReports);
+
     for (;;) {
       const canReplay = this.race.events.some((e) => e.playerIndex >= 0);
       const action = await Screens.showResults(this.race, this.track,
@@ -310,15 +349,21 @@ class Game {
       }
 
       if (champ) {
+        // The title is settled before the table appears, so the celebration lands
+        // between the two - just as it does after a single race.
+        if (champ.complete) await this.celebrateSeason(champ, players);
+
         const next = await Screens.showStandings(champ, {
           justRaced: trackId,
           playerDriverIds: players.map((p) => p.driverId),
         });
-        if (champ.complete) this.recordTitles(champ, players);
         this.seasonAction = next === 'next' ? 'next' : 'quit';
         this.teardownRace();
         return;
       }
+
+      // A prize driver is good for one race, and that race has just been run.
+      this.retireCustomDrivers('single');
 
       if (action === 'again') {
         Screens.showLoading('Back to the grid…');
@@ -332,22 +377,98 @@ class Game {
   }
 
   /**
+   * The message between the flag and the results.
+   *
+   * A podium gets confetti and the points that come with it; anything else gets an
+   * encouraging line. In a two-player race the better of the two results decides
+   * which it is, because they are both watching the same screen.
+   */
+  async celebrateRace(reports) {
+    const best = reports.reduce(
+      (top, r) => (r.position && (!top || r.position < top.position) ? r : top), null);
+    const podium = !!best && best.position <= 3;
+
+    const earned = reports.reduce((sum, r) => sum + (r.prizeGained || 0), 0);
+    const subtitle = podium
+      ? `${ordinalOf(best.position)} place · +${earned} prize points`
+        + `${this.prizeProgress(reports)}`
+      : 'Every race counts. The podium is closer than you think.';
+
+    await Screens.showCelebration(podium ? 'podium' : 'try', { subtitle });
+  }
+
+  /** "72 of 100 points towards your own driver" - only while it means something. */
+  prizeProgress(reports) {
+    const first = reports[0];
+    if (!first) return '';
+    const points = this.store.prizePoints(first.profile.id);
+    if (points >= PRIZE_COST) return ' · you have earned your own driver!';
+    return ` · ${points} of ${PRIZE_COST} towards your own driver`;
+  }
+
+  /**
+   * The end of a season: files the result, pays out for a title, and celebrates one
+   * if the player's team won it.
+   */
+  async celebrateSeason(champ, players) {
+    const outcome = this.recordTitles(champ, players);
+    if (!outcome) return;
+
+    // A prize driver taken into this season has now had its outing.
+    this.retireCustomDrivers('championship', champ.id);
+
+    if (outcome.won) {
+      await Screens.showCelebration('champion', {
+        subtitle: `${outcome.team} take the championship · +${outcome.earned} prize points`
+          + `${this.prizeProgress(outcome.reports)}`,
+      });
+    } else {
+      await Screens.showCelebration('try', {
+        subtitle: `${outcome.team} won the championship. Next season is yours.`,
+      });
+    }
+  }
+
+  /**
    * Adds a finished season to each player's record. A player counts as a champion
    * if the winning team is the team they were driving for.
    */
   recordTitles(champ, players) {
     const team = champ.championTeam();
     const driver = champ.championDriver();
-    if (!team || !driver || !this.profiles?.length) return;
+    if (!team || !driver || !this.profiles?.length) return null;
 
+    let won = false;
+    let earned = 0;
+    const reports = [];
     this.profiles.forEach((profile, i) => {
       const mine = team.drivers.some((d) => d.driver.id === players[i]?.driverId);
-      this.store.recordChampionship(profile.id, {
+      const outcome = this.store.recordChampionship(profile.id, {
         teamName: teamName(team.team),
         driverName: driverName(driver.driver),
         teamChampion: mine,
       });
+      if (mine) won = true;
+      earned += outcome?.prizeGained || 0;
+      reports.push({ profile });
     });
+
+    return { won, earned, reports, team: teamName(team.team) };
+  }
+
+  /**
+   * Takes back any prize driver whose one outing is over.
+   *
+   * A driver taken into a season is only retired when THAT season finishes, so
+   * stopping halfway and coming back later still finds them waiting.
+   */
+  retireCustomDrivers(kind, seasonId = null) {
+    for (const profile of this.profiles || []) {
+      const custom = this.store.customDriver(profile.id);
+      if (!custom || custom.usedFor !== kind) continue;
+      if (kind === 'championship' && custom.seasonId && custom.seasonId !== seasonId) continue;
+      this.store.retireCustomDriver(profile.id);
+    }
   }
 
   /**
@@ -377,6 +498,11 @@ class Game {
         bestLap: car.bestLap,
         personalBest: outcome.personalBest,
         previousBest: outcome.previousBest,
+        // Prize points, which are the player's own and separate from anything the
+        // championship awards.
+        podium: outcome.podium,
+        prizeGained: outcome.prizeGained,
+        prizePoints: outcome.prizePoints,
       };
     }).filter(Boolean);
   }
@@ -473,12 +599,13 @@ class Game {
         this.hud?.addMessage('Chequered flag', 4, { big: true });
         this.audio.cheer(1.4);
         this.state = 'postrace';
-        // Let the flag moment breathe before the results appear.
+        // A short beat on the flag itself, then the celebration takes over for its
+        // three seconds. Kept brief because the celebration is the pause now.
         setTimeout(() => {
           this.audio.silenceEngines();
           this.onRaceComplete?.();
           this.onRaceComplete = null;
-        }, 2600);
+        }, 900);
         break;
       default: break;
     }

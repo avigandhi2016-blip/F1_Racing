@@ -85,6 +85,36 @@ This only affects human players. The AI always gets the car's full steering resp
 so no setting here can make the AI drive badly. If you want to change what the five
 levels actually do, they are `STEERING_LEVELS` in `src/physics/vehicle.js`.
 
+### Prize points and your own driver
+
+Every time you finish **on the podium** you earn **5 prize points**. Every time your
+team **wins a championship** you earn **25**. They are saved under your name and build
+up across every race and every session — nothing resets them.
+
+At **100 points** you win a prize: **a driver of your own**. The game offers it as soon
+as you pick your name. Choose any of the seven teams, type a name, and you get a car on
+the grid with your driver in it. Creating one spends the 100 points, so the next one
+has to be earned all over again. You can say "not now" and keep the points.
+
+Your driver is good for **one outing**:
+
+- take them into a **single race**, and they are gone after that race
+- take them into a **championship**, and they stay for **all nine rounds**, then go
+
+They keep the grid at 14 cars — your driver takes a seat at the team you chose, and one
+of that team's regular drivers sits that outing out. **The AI never drives your
+driver**; it is only ever yours. The card appears on the team screen only while you
+have one, and disappears by itself once it has been used.
+
+### After the flag
+
+The moment a race ends, before the results table, you get three seconds of:
+
+- **"Congrats, you got on the podium!"** with confetti, if you finished in the top three
+- **"Good Try. Keep on racing."** if you did not
+- **"You are the Champions! Congrats"** with confetti, if your team has just won the
+  championship
+
 ### The championship
 
 After you pick who is playing, the game asks whether you want a **single race** or a
@@ -122,7 +152,8 @@ re-run, so the result stands — as it would in a real season.
 ## What's in it right now
 
 - **7 teams, 14 drivers**, exactly filling the 14-car grid. Whichever driver you
-  pick is removed from the AI pool, so no AI car is ever your driver.
+  pick is removed from the AI pool, so no AI car is ever your driver — including a
+  custom driver you have won, which only ever gets driven by you.
 - **All 9 circuits**, ordered easiest to hardest:
 
   | # | Circuit | Country | Length | Character |
@@ -179,6 +210,9 @@ change the number, save, and reload the browser page.
 |---|---|---|
 | Race lengths and pit laps | `src/race/raceState.js` | `RACE_LENGTHS` |
 | Championship points | `src/championship.js` | `POINTS` |
+| What a podium and a title pay | `src/profiles.js` | `PODIUM_POINTS`, `TITLE_POINTS` |
+| What a custom driver costs | `src/profiles.js` | `PRIZE_COST` |
+| How long the after-race message stays | `src/ui/screens.js` | `CELEBRATION_SECONDS` |
 | Which circuits a season uses | `src/championship.js` | `CALENDAR` |
 | How fast the marshals arrive | `src/race/raceState.js` | `STRANDED_SECONDS` |
 | How long a pit stop takes | `src/track/trackGeometry.js` | `stopSeconds` |
@@ -288,7 +322,7 @@ node tools/simulateRace.mjs      A full 14-car race, headlessly, in under a seco
                                  (add a circuit and a lap count: "spain 3")
 node tools/simulateSeason.mjs    A whole 9-race championship, points and all
                                  (add a lap count: "3", "5", "7" or "10")
-node tools/smokeTest.mjs         40 checks over the browser-side code
+node tools/smokeTest.mjs         51 checks over the browser-side code
 node tools/checkPlayerFeel.mjs   How the car behaves on a keyboard, per steering level
                                  (add "beginner" to drive it badly on purpose)
 node tools/traceAI.mjs           Frame-by-frame trace of one AI car, for debugging
@@ -312,6 +346,10 @@ Run them from a terminal with:
 
 ```
 node tools/runBrowserTest.mjs championshipFlow
+node tools/runBrowserTest.mjs mobileFlow
+node tools/runBrowserTest.mjs prizeFlow
+node tools/runBrowserTest.mjs prizeFlow --query event=season
+node tools/runBrowserTest.mjs prizeFlow --query device=mobile
 node tools/runBrowserTest.mjs playthrough --timeout 600
 node tools/runBrowserTest.mjs browserTest
 ```
@@ -323,6 +361,11 @@ makes a long test look as though it stopped early — which is exactly what it d
 - `/tools/browserTest.html` — 9 checks using real WebGL
 - `/tools/championshipFlow.html` — starts a championship in the real game and checks
   round 1 is on the grid, saved, and pitting on the right lap. Takes about 6 seconds
+- `/tools/mobileFlow.html` — works the on-screen controls with real touch events and
+  checks the car responds and the HUD stays clear of them
+- `/tools/prizeFlow.html` — the whole prize story: earn 100 points, build a driver,
+  race it, see the confetti, and find it used up afterwards. Add `?event=season` for
+  the championship version, `?device=mobile` to run it on the touch controls
 - `/tools/playthrough.html` — drives the actual game through the menus and races it
 - `/tools/screenshot.html` — all four camera views side by side, for eyeballing
 - `/tools/splitscreen.html` — the two-player split (add `?far=1` to put the players

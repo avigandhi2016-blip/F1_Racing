@@ -45,6 +45,11 @@ function defaultStorage() {
 
 export const MAX_NAME = 14;
 
+/** What a custom driver costs, and what a podium and a title are worth. */
+export const PRIZE_COST = 100;
+export const PODIUM_POINTS = 5;
+export const TITLE_POINTS = 25;
+
 /** Trims a typed name down to something sensible, or null if it is unusable. */
 export function cleanName(raw) {
   const name = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
@@ -64,6 +69,12 @@ function emptyProfile(name) {
       bestFinish: null, practiceLaps: 0,
       seasons: 0, titles: 0,
     },
+    // Prize points, earned by finishing on the podium and by winning championships.
+    // Nothing to do with championship points - these are yours, and they carry on
+    // building across every race and every session until you spend them.
+    prize: { points: 0, earned: 0, spent: 0, driversMade: 0 },
+    // The one custom driver a prize buys, or null. See ProfileStore.makeCustomDriver.
+    customDriver: null,
   };
 }
 
@@ -93,6 +104,8 @@ export class ProfileStore {
         races: 0, wins: 0, podiums: 0, fastestLaps: 0, bestFinish: null,
         practiceLaps: 0, seasons: 0, titles: 0, ...(p.career || {}),
       };
+      p.prize = { points: 0, earned: 0, spent: 0, driversMade: 0, ...(p.prize || {}) };
+      if (p.customDriver === undefined) p.customDriver = null;
     }
     parsed.lastUsed = Array.isArray(parsed.lastUsed) ? parsed.lastUsed : [null, null];
     return parsed;
@@ -186,12 +199,19 @@ export class ProfileStore {
       }
     }
 
+    let prizeGained = 0;
     if (practice) {
       p.career.practiceLaps++;
     } else {
       p.career.races++;
       if (position === 1) p.career.wins++;
-      if (position <= 3) p.career.podiums++;
+      if (position <= 3) {
+        p.career.podiums++;
+        // Every podium is worth points towards a custom driver.
+        p.prize.points += PODIUM_POINTS;
+        p.prize.earned += PODIUM_POINTS;
+        prizeGained = PODIUM_POINTS;
+      }
       if (tookFastestLap) p.career.fastestLaps++;
       if (p.career.bestFinish === null || position < p.career.bestFinish) {
         p.career.bestFinish = position;
@@ -199,7 +219,90 @@ export class ProfileStore {
     }
 
     this.save();
-    return { personalBest, previousBest, bestLap };
+    return {
+      personalBest, previousBest, bestLap,
+      podium: !practice && position <= 3,
+      prizeGained,
+      prizePoints: p.prize.points,
+    };
+  }
+
+  /* --------------------------- prize points ----------------------------- */
+
+  /**
+   * Adds prize points and returns the new total.
+   *
+   * Kept separate from the championship's points on purpose: championship points
+   * belong to the 14 cars and reset every season, while these belong to the person
+   * holding the keyboard and build up for as long as they keep playing.
+   */
+  addPrizePoints(id, amount, reason = '') {
+    const p = this.get(id);
+    if (!p || !amount) return null;
+    p.prize.points += amount;
+    p.prize.earned += amount;
+    this.save();
+    return { points: p.prize.points, gained: amount, reason };
+  }
+
+  prizePoints(id) { return this.get(id)?.prize.points ?? 0; }
+
+  /** Enough points for a custom driver, and no unused one already sitting there. */
+  canMakeCustomDriver(id) {
+    const p = this.get(id);
+    return !!p && p.prize.points >= PRIZE_COST && !p.customDriver;
+  }
+
+  /**
+   * Spends 100 points on a custom driver.
+   *
+   * It lasts for ONE outing: the next single race, or a whole championship if that is
+   * what gets started next. `retireCustomDriver` takes it away again afterwards, and
+   * the points must be earned all over again.
+   *
+   * @returns the driver, or null if it could not be made
+   */
+  makeCustomDriver(id, { name, teamId }) {
+    const p = this.get(id);
+    if (!p || p.customDriver || p.prize.points < PRIZE_COST) return null;
+    const clean = cleanName(name);
+    if (!clean || !teamId) return null;
+
+    p.prize.points -= PRIZE_COST;
+    p.prize.spent += PRIZE_COST;
+    p.prize.driversMade++;
+    p.customDriver = {
+      id: `custom-${p.id}-${p.prize.driversMade}`,
+      name: clean,
+      teamId,
+      created: Date.now(),
+      // null until it is taken out: then 'single' or 'championship'.
+      usedFor: null,
+      // Which season it belongs to, so resuming that season still offers it.
+      seasonId: null,
+    };
+    this.save();
+    return p.customDriver;
+  }
+
+  customDriver(id) { return this.get(id)?.customDriver || null; }
+
+  /** Notes that the driver has been taken out, and what for. */
+  useCustomDriver(id, usedFor, seasonId = null) {
+    const p = this.get(id);
+    if (!p?.customDriver) return;
+    p.customDriver.usedFor = usedFor;
+    p.customDriver.seasonId = seasonId;
+    this.save();
+  }
+
+  /** Takes the driver away once its one outing is over. */
+  retireCustomDriver(id) {
+    const p = this.get(id);
+    if (!p?.customDriver) return false;
+    p.customDriver = null;
+    this.save();
+    return true;
   }
 
   /* ------------------------- season in progress ------------------------- */
@@ -221,14 +324,21 @@ export class ProfileStore {
     this.save();
   }
 
-  /** Adds a championship win to somebody's record. */
+  /** Adds a championship win to somebody's record, and pays out for a title. */
   recordChampionship(id, { teamName: team, driverName: driver, teamChampion }) {
     const p = this.get(id);
-    if (!p) return;
+    if (!p) return { prizeGained: 0 };
     p.career.seasons = (p.career.seasons || 0) + 1;
-    if (teamChampion) p.career.titles = (p.career.titles || 0) + 1;
-    p.career.lastTitle = teamChampion ? { team, driver, at: Date.now() } : p.career.lastTitle;
+    let prizeGained = 0;
+    if (teamChampion) {
+      p.career.titles = (p.career.titles || 0) + 1;
+      p.career.lastTitle = { team, driver, at: Date.now() };
+      p.prize.points += TITLE_POINTS;
+      p.prize.earned += TITLE_POINTS;
+      prizeGained = TITLE_POINTS;
+    }
     this.save();
+    return { prizeGained, prizePoints: p.prize.points };
   }
 }
 

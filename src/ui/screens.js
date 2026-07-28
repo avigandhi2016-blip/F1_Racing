@@ -13,7 +13,8 @@ import { teamBadgeCanvas, driverPortraitCanvas } from '../render/carModel.js';
 import { STEERING_LEVELS, DEFAULT_STEERING_LEVEL } from '../physics/vehicle.js';
 import { RACE_LENGTHS, DEFAULT_RACE_LENGTH } from '../race/raceState.js';
 import { formatTime } from './hud.js';
-import { MAX_NAME, ordinal } from '../profiles.js';
+import { MAX_NAME, ordinal, cleanName, PRIZE_COST } from '../profiles.js';
+import { customEntry } from '../data/teams.js';
 import { CALENDAR } from '../championship.js';
 
 const root = () => document.getElementById('ui');
@@ -283,7 +284,16 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
       stat('races', c.races);
       stat('wins', c.wins);
       stat('podiums', c.podiums);
+      stat('points', profile.prize?.points ?? 0);
       card.appendChild(stats);
+
+      // The prize, when there is one to shout about.
+      if (profile.customDriver) {
+        card.appendChild(el('div', 'profile-prize',
+          `★ ${profile.customDriver.name} is ready to drive`));
+      } else if ((profile.prize?.points ?? 0) >= PRIZE_COST) {
+        card.appendChild(el('div', 'profile-prize', '★ You have won your own driver!'));
+      }
 
       const circuits = Object.keys(profile.bestLaps).length;
       card.appendChild(el('div', 'card-keys', c.races || circuits
@@ -400,6 +410,111 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
 
     // With nobody saved yet, go straight to typing a name.
     if (!store.list().length) beginAdd();
+  });
+}
+
+/* ------------------------------ the prize --------------------------- */
+
+/**
+ * Offered when somebody has earned 100 prize points: build your own driver.
+ *
+ * Pick any team, type a name, and you get a seat at that team for your next outing.
+ * It can be skipped - the points stay banked, so nothing is lost by saying not now.
+ *
+ * @returns { name, teamId } or null if they skipped
+ */
+export function showPrizeScreen(profile) {
+  return new Promise((resolve) => {
+    const ui = clear();
+    const wrap = el('div', 'screen prize-screen');
+
+    wrap.appendChild(header(`${profile.name}, you have won a driver!`,
+      `${PRIZE_COST} points earned. Spend them on a driver of your own - your name, `
+      + 'your team - for your next race, or a whole championship if you start one.'));
+
+    const banner = el('div', 'prize-banner');
+    banner.appendChild(el('span', 'prize-star', '★'));
+    banner.appendChild(el('span', 'prize-count', String(profile.prize.points)));
+    banner.appendChild(el('span', 'prize-word', 'prize points'));
+    wrap.appendChild(banner);
+
+    /* --- the name --- */
+    const nameBlock = el('div', 'setting-block');
+    const nameHead = el('div', 'setting-head');
+    nameHead.appendChild(el('span', 'setting-title', 'What is your driver called?'));
+    nameHead.appendChild(el('span', 'setting-note', `Up to ${MAX_NAME} letters`));
+    nameBlock.appendChild(nameHead);
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = MAX_NAME;
+    input.placeholder = 'Type a name';
+    input.className = 'name-input prize-name';
+    input.value = profile.name;
+    nameBlock.appendChild(input);
+    wrap.appendChild(nameBlock);
+
+    /* --- the team --- */
+    let teamId = TEAMS[0].id;
+    const grid = el('div', 'team-grid prize-teams');
+    const teamCards = TEAMS.map((team) => {
+      const card = el('div', 'team-card prize-team');
+      card.style.setProperty('--team', team.primary);
+      card.style.setProperty('--team2', team.secondary);
+      const badge = teamBadgeCanvas(team, 56);
+      badge.className = 'badge';
+      card.appendChild(badge);
+      card.appendChild(el('div', 'team-name', teamName(team)));
+      card.appendChild(el('div', 'card-keys', 'Drive for them'));
+      grid.appendChild(card);
+      return card;
+    });
+    wrap.appendChild(grid);
+
+    const paintTeams = () => TEAMS.forEach((team, i) =>
+      teamCards[i].classList.toggle('chosen', team.id === teamId));
+    paintTeams();
+
+    const actions = el('div', 'actions');
+    const makeCard = el('div', 'card action-card');
+    makeCard.appendChild(el('div', 'card-title', 'Create my driver'));
+    makeCard.appendChild(el('div', 'card-desc', `Spends ${PRIZE_COST} points`));
+    const skipCard = el('div', 'card action-card');
+    skipCard.appendChild(el('div', 'card-title', 'Not now'));
+    skipCard.appendChild(el('div', 'card-desc', 'Keep the points for later'));
+    actions.appendChild(makeCard);
+    actions.appendChild(skipCard);
+    wrap.appendChild(actions);
+
+    const note = el('div', 'hint', 'Pick a team, check the name, then create your driver');
+    wrap.appendChild(note);
+    ui.appendChild(wrap);
+
+    const allCards = [...teamCards, makeCard, skipCard];
+    const finish = (value) => { teardown(); resolve(value); };
+
+    input.addEventListener('keydown', (e) => e.stopPropagation());
+
+    const teardown = makeSelectable(allCards, {
+      columns: TEAMS.length,
+      initialFocus: 0,
+      onChoose: (i) => {
+        if (i < teamCards.length) {
+          teamId = TEAMS[i].id;
+          paintTeams();
+          return 'stay';
+        }
+        if (allCards[i] === skipCard) { finish(null); return undefined; }
+        const name = cleanName(input.value);
+        if (!name) {
+          note.textContent = 'Please type a name for your driver first';
+          input.focus();
+          return 'stay';
+        }
+        finish({ name, teamId });
+        return undefined;
+      },
+    });
   });
 }
 
@@ -756,6 +871,45 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
     const cards = [];
     const options = [];
 
+    /* --- the prize driver, shown only while there is one to use --- */
+    const custom = profile?.customDriver || null;
+    const customCard = custom ? customEntry(custom) : null;
+    if (customCard) {
+      const panel = el('div', 'team-card custom-team');
+      panel.style.setProperty('--team', customCard.team.primary);
+      panel.style.setProperty('--team2', customCard.team.secondary);
+      panel.appendChild(el('div', 'custom-flag', 'YOUR PRIZE DRIVER'));
+
+      const badge = teamBadgeCanvas(customCard.team, 64);
+      badge.className = 'badge';
+      panel.appendChild(badge);
+      panel.appendChild(el('div', 'team-name', teamName(customCard.team)));
+
+      const row = el('div', 'driver-row');
+      const dCard = el('div', 'driver-card custom-driver');
+      const portrait = driverPortraitCanvas(customCard.team, customCard.driver, 92);
+      portrait.className = 'portrait';
+      dCard.appendChild(portrait);
+      const info = el('div', 'driver-info');
+      info.appendChild(el('div', 'driver-name', customCard.driver.name));
+      info.appendChild(el('div', 'driver-num', `#${customCard.driver.number} · ${customCard.driver.code}`));
+      const bars = el('div', 'stat-bars');
+      bars.appendChild(statBar('Pace', customCard.driver.skill));
+      bars.appendChild(statBar('Consistency', customCard.driver.consistency));
+      info.appendChild(bars);
+      info.appendChild(el('div', 'card-keys', 'One outing only: this race, or a whole season'));
+      dCard.appendChild(info);
+      row.appendChild(dCard);
+      panel.appendChild(row);
+      grid.appendChild(panel);
+
+      cards.push(dCard);
+      options.push({
+        kind: 'driver', teamId: customCard.team.id,
+        driverId: customCard.driver.id, custom,
+      });
+    }
+
     for (const team of TEAMS) {
       const teamCard = el('div', 'team-card');
       teamCard.style.setProperty('--team', team.primary);
@@ -1082,6 +1236,10 @@ export function showResults(race, track, options = {}) {
             ? `New personal best here, by ${(report.previousBest - report.bestLap).toFixed(3)}s`
             : 'First time round this circuit')
           : `Your best here is ${formatTime(report.previousBest)}`));
+        if (report.prizeGained) {
+          box.appendChild(el('div', 'report-prize',
+            `★ +${report.prizeGained} prize points · ${report.prizePoints} of ${PRIZE_COST}`));
+        }
         const c = report.profile.career;
         box.appendChild(el('div', 'report-career',
           `${c.races} race${c.races === 1 ? '' : 's'} · ${c.wins} win${c.wins === 1 ? '' : 's'} `
@@ -1189,6 +1347,79 @@ export function showResults(race, track, options = {}) {
       onChoose: (i) => { teardown(); resolve(choices[i]); },
     });
   });
+}
+
+/* --------------------------- celebration --------------------------- */
+
+/** How long the message sits on screen before the results appear. */
+export const CELEBRATION_SECONDS = 3;
+
+/**
+ * The moment just after the flag: a message across the race, and confetti if it went
+ * well. Sits over the 3D view, so the cars are still there behind it.
+ *
+ * Deliberately a plain overlay rather than part of the results screen - the point is
+ * to have a beat between the racing and the table of numbers.
+ *
+ * @param kind 'podium' | 'try' | 'champion'
+ * @param options.subtitle  a line under the message, e.g. the points earned
+ * @returns a promise that settles when the three seconds are up
+ */
+export function showCelebration(kind, options = {}) {
+  const ui = clear();
+  // The 3D view stays visible behind it, unlike every other screen.
+  ui.classList.add('celebration-layer');
+
+  const wrap = el('div', 'screen celebration');
+  const party = kind !== 'try';
+
+  const messages = {
+    podium: 'Congrats, you got on the podium!',
+    try: 'Good Try. Keep on racing.',
+    champion: 'You are the Champions! Congrats',
+  };
+
+  if (party) wrap.appendChild(confetti());
+
+  const card = el('div', 'celebration-card' + (party ? ' good' : ''));
+  card.appendChild(el('div', 'celebration-icon', party ? '🏆' : '🏁'));
+  card.appendChild(el('div', 'celebration-text', messages[kind] || messages.try));
+  if (options.subtitle) card.appendChild(el('div', 'celebration-sub', options.subtitle));
+  wrap.appendChild(card);
+  ui.appendChild(wrap);
+
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      ui.classList.remove('celebration-layer');
+      resolve();
+    }, CELEBRATION_SECONDS * 1000);
+  });
+}
+
+/**
+ * Confetti, built in code like everything else here.
+ *
+ * Sixty pieces, each with its own colour, size, sideways drift and timing, animated
+ * by CSS so the browser does the work and the frame rate is not affected. No images
+ * and no library.
+ */
+function confetti(pieces = 60) {
+  const field = el('div', 'confetti');
+  const colours = ['#ffd34d', '#8ef08e', '#6fc9ff', '#ff8fb0', '#ffffff', '#ff8f6b'];
+  for (let i = 0; i < pieces; i++) {
+    const bit = el('span', 'confetti-bit');
+    const size = 7 + Math.random() * 9;
+    bit.style.left = `${Math.random() * 100}%`;
+    bit.style.width = `${size}px`;
+    bit.style.height = `${size * (0.4 + Math.random() * 0.8)}px`;
+    bit.style.background = colours[i % colours.length];
+    bit.style.animationDelay = `${Math.random() * 0.9}s`;
+    bit.style.animationDuration = `${1.8 + Math.random() * 1.6}s`;
+    bit.style.setProperty('--drift', `${(Math.random() - 0.5) * 260}px`);
+    bit.style.setProperty('--spin', `${360 + Math.random() * 720}deg`);
+    field.appendChild(bit);
+  }
+  return field;
 }
 
 /* ------------------------- simple overlays ------------------------- */

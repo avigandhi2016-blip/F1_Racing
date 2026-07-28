@@ -71,9 +71,14 @@ async function choose(cardSel, title) {
   for (const p of [...game.store.list()]) game.store.remove(p.id);
   game.store.clearChampionship();
 
-  await until(() => count('.mode-card') === 2, 300);
+  // The device screen comes first. This run is the keyboard one; the touch controls
+  // have their own check in tools/mobileFlow.js.
+  await until(() => count('.device-card') === 2, 300);
   log(!!game, 'game boots', game ? `state "${game.state}"` : 'window.__game missing');
+  const tookDesktop = await choose('.device-card', 'Desktop');
+  log(tookDesktop, 'the device screen comes first', 'chose Desktop');
 
+  await until(() => count('.mode-card') > 0, 300);
   press('Enter');                                     // 1 Player
 
   // Nobody saved: the name box is focused, so type a name.

@@ -89,10 +89,19 @@ async function chooseCardTitled(cls, title, key = 'ArrowRight') {
 
 (async () => {
   const game = window.__game;
-  await until(() => cards('mode-card') === 2, 300);
 
+  // The device screen comes first: keyboard or touch. This run takes the keyboard;
+  // tools/mobileFlow.js drives the touch controls.
+  await until(() => cards('device-card') === 2, 300);
   log(!!game, 'game boots', game ? `state "${game.state}"` : 'window.__game missing');
-  log(cards('mode-card') === 2, 'title screen shows both modes', `${cards('mode-card')} mode cards`);
+  const tookDesktop = await chooseCardTitled('device-card', 'Desktop');
+  log(tookDesktop, 'device screen offers desktop and mobile',
+    `${cards('device-card')} devices, took Desktop`);
+
+  await until(() => cards('mode-card') > 0, 300);
+  // 1 player, 2 players, and a way back to the device screen.
+  log(cards('mode-card') === 3, 'title screen shows both modes',
+    `${cards('mode-card')} mode cards`);
 
   // Who's playing. Saved players from previous sessions should be listed here.
   press('Enter');

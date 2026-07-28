@@ -16,7 +16,7 @@
  *
  * No DOM and no three.js in here, so the whole thing runs under node.
  */
-import { TEAMS, allEntries } from './data/teams.js';
+import { TEAMS, fieldWithCustoms } from './data/teams.js';
 import { TRACKS } from './data/tracks.js';
 
 /** Points for the top ten finishers, in order. */
@@ -35,10 +35,18 @@ export class Championship {
    * @param opts.laps    laps per race, the same for every round
    * @param opts.rounds  circuit ids in order (defaults to the full calendar)
    */
-  constructor({ laps = 5, rounds = CALENDAR, results = [] } = {}) {
+  constructor({ laps = 5, rounds = CALENDAR, results = [], customs = [], id = null } = {}) {
     this.laps = laps;
     this.rounds = [...rounds];
     this.results = results.map((r) => ({ ...r }));
+    /**
+     * Custom drivers taking part this season. Stored with the season, so a table
+     * loaded back after the window was closed still knows who "MAX 2" was and which
+     * team's points they count towards.
+     */
+    this.customs = customs.map((c) => ({ ...c }));
+    // Identifies this particular season, so a prize driver can be tied to it.
+    this.id = id || `s${Date.now().toString(36)}`;
   }
 
   static from(json) {
@@ -50,17 +58,37 @@ export class Championship {
     const results = (Array.isArray(json.results) ? json.results : [])
       .filter((r) => r && r.points && r.positions)
       .slice(0, rounds.length);
-    return new Championship({ laps: json.laps || 5, rounds, results });
+    return new Championship({
+      laps: json.laps || 5,
+      rounds,
+      results,
+      customs: Array.isArray(json.customs) ? json.customs : [],
+      id: json.id,
+    });
   }
 
   toJSON() {
     return {
       version: FORMAT_VERSION,
+      id: this.id,
       laps: this.laps,
       rounds: this.rounds,
       results: this.results,
+      customs: this.customs,
     };
   }
+
+  /** Registers a custom driver as part of this season, if it is not already. */
+  addCustom(custom) {
+    if (!custom || this.customs.some((c) => c.id === custom.id)) return;
+    this.customs.push({ id: custom.id, name: custom.name, teamId: custom.teamId });
+  }
+
+  /**
+   * The 14 cars this season is contested by - the regular field with any custom
+   * drivers put into their team's seats.
+   */
+  entries() { return fieldWithCustoms(this.customs, this.customs.map((c) => c.id)); }
 
   /* --------------------------- where we are --------------------------- */
 
@@ -120,7 +148,7 @@ export class Championship {
    * can show what just changed.
    */
   standings() {
-    const rows = allEntries().map(({ team, driver }) => ({
+    const rows = this.entries().map(({ team, driver }) => ({
       driver, team, points: 0, wins: 0, podiums: 0, gained: 0, finishes: [],
     }));
     const byId = new Map(rows.map((r) => [r.driver.id, r]));

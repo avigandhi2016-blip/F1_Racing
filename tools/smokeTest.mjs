@@ -165,7 +165,10 @@ const { Vehicle, ASSIST_PRESETS, STEERING_LEVELS, playerAssist, DEFAULT_STEERING
 const { computeViewports, isSideBySide } = await import('../src/ui/layout.js');
 const { RACE_LENGTHS } = await import('../src/race/raceState.js');
 const { driveLaps } = await import('./keyboardDriver.mjs');
-const { ProfileStore, ordinal } = await import('../src/profiles.js');
+const { ProfileStore, ordinal, PRIZE_COST, PODIUM_POINTS, TITLE_POINTS } =
+  await import('../src/profiles.js');
+const { customEntry, fieldWithCustoms } = await import('../src/data/teams.js');
+const { CELEBRATION_SECONDS } = await import('../src/ui/screens.js');
 const { Championship, POINTS, FASTEST_LAP_POINT, roundFromRace } =
   await import('../src/championship.js');
 const { teamName, driverName } = await import('../src/data/teams.js');
@@ -1197,7 +1200,7 @@ check('a car just behind the leader is not shown as a lap down', () => {
   return `${close.length} car(s) within a lap read as on the lead lap, ${lapped} genuinely lapped`;
 });
 
-/* --------------------------- championship --------------------------- */
+/* ------------------------ prizes and custom drivers ------------------ */
 
 /** Builds a made-up race result: driver ids in finishing order. */
 function finishingOrder(order) {
@@ -1206,6 +1209,270 @@ function finishingOrder(order) {
 
 /** The 14 driver ids, in team order. */
 const ALL_DRIVER_IDS = allEntries().map((e) => e.driver.id);
+
+check('podiums and titles pay prize points, and they survive a restart', () => {
+  const storage = fakeStorage();
+  const store = new ProfileStore(storage);
+  const p = store.create('Avi');
+
+  // Off the podium: nothing.
+  let out = store.recordRace(p.id, { trackId: 'austria', bestLap: 50, position: 6, practice: false });
+  if (out.prizeGained !== 0) throw new Error('4th and back should not pay');
+
+  // On it: 5 points, every time.
+  for (const position of [3, 2, 1]) {
+    out = store.recordRace(p.id, { trackId: 'austria', bestLap: 50, position, practice: false });
+    if (out.prizeGained !== PODIUM_POINTS) {
+      throw new Error(`P${position} paid ${out.prizeGained}, expected ${PODIUM_POINTS}`);
+    }
+  }
+  if (store.prizePoints(p.id) !== PODIUM_POINTS * 3) {
+    throw new Error(`after 3 podiums: ${store.prizePoints(p.id)} points`);
+  }
+
+  // Practice pays nothing - there is nobody to finish ahead of.
+  store.recordRace(p.id, { trackId: 'austria', bestLap: 44, position: 1, practice: true });
+  if (store.prizePoints(p.id) !== PODIUM_POINTS * 3) throw new Error('practice paid out');
+
+  // A championship for your team is worth 25; somebody else's is worth nothing.
+  const title = store.recordChampionship(p.id, { teamName: 'Ferrari', driverName: 'X', teamChampion: true });
+  if (title.prizeGained !== TITLE_POINTS) throw new Error(`title paid ${title.prizeGained}`);
+  const other = store.recordChampionship(p.id, { teamName: 'Haas', driverName: 'Y', teamChampion: false });
+  if (other.prizeGained !== 0) throw new Error('somebody else winning paid out');
+
+  const expected = PODIUM_POINTS * 3 + TITLE_POINTS;
+  if (store.prizePoints(p.id) !== expected) {
+    throw new Error(`total ${store.prizePoints(p.id)}, expected ${expected}`);
+  }
+
+  // Closing and reopening the game must not lose them.
+  const reopened = new ProfileStore(storage);
+  const same = reopened.list().find((x) => x.name === 'Avi');
+  if (reopened.prizePoints(same.id) !== expected) {
+    throw new Error(`points lost across a restart: ${reopened.prizePoints(same.id)}`);
+  }
+  return `${PODIUM_POINTS} a podium, ${TITLE_POINTS} a title, ${expected} banked and kept`;
+});
+
+check('100 points buys a custom driver, and spends them', () => {
+  const store = new ProfileStore(fakeStorage());
+  const p = store.create('Avi');
+
+  if (store.canMakeCustomDriver(p.id)) throw new Error('offered a driver with no points');
+  if (store.makeCustomDriver(p.id, { name: 'Speedy', teamId: 'ferrari' })) {
+    throw new Error('made a driver without paying for it');
+  }
+
+  store.addPrizePoints(p.id, PRIZE_COST + 12);
+  if (!store.canMakeCustomDriver(p.id)) throw new Error('not offered a driver at 100 points');
+
+  const driver = store.makeCustomDriver(p.id, { name: '  Speedy  ', teamId: 'ferrari' });
+  if (!driver) throw new Error('could not make the driver');
+  if (driver.name !== 'Speedy') throw new Error(`name not tidied: "${driver.name}"`);
+  if (driver.teamId !== 'ferrari') throw new Error('team not kept');
+  if (store.prizePoints(p.id) !== 12) {
+    throw new Error(`${store.prizePoints(p.id)} points left, expected 12`);
+  }
+
+  // Only one at a time, however many points are banked.
+  store.addPrizePoints(p.id, PRIZE_COST);
+  if (store.canMakeCustomDriver(p.id)) throw new Error('offered a second driver');
+
+  // An empty name is refused rather than making a nameless car.
+  store.retireCustomDriver(p.id);
+  if (store.makeCustomDriver(p.id, { name: '   ', teamId: 'ferrari' })) {
+    throw new Error('an empty name was accepted');
+  }
+  return `cost ${PRIZE_COST}, 12 left over, one driver at a time`;
+});
+
+check('a custom driver takes a seat and is never given to a bot', () => {
+  const store = new ProfileStore(fakeStorage());
+  const p = store.create('Avi');
+  store.addPrizePoints(p.id, PRIZE_COST);
+  const custom = store.makeCustomDriver(p.id, { name: 'Blaze', teamId: 'ferrari' });
+
+  const entry = customEntry(custom);
+  if (entry.team.id !== 'ferrari') throw new Error('wrong team');
+  if (entry.driver.code !== 'BLA') throw new Error(`code is "${entry.driver.code}"`);
+  if (!entry.driver.custom) throw new Error('not flagged as custom');
+
+  const race = new RaceState(track, {
+    mode: 1,
+    laps: 3,
+    players: [{ driverId: custom.id, custom }],
+    onEvent: () => {},
+  });
+
+  // The grid stays at 14 - the custom driver took a seat, it was not added on.
+  if (race.cars.length !== 14) throw new Error(`${race.cars.length} cars, expected 14`);
+
+  const mine = race.players[0];
+  if (mine.driver.id !== custom.id) throw new Error('the player is not in their own car');
+  if (mine.team.id !== 'ferrari') throw new Error('the player is not at their chosen team');
+
+  // No AI anywhere near it, and no duplicates.
+  for (const car of race.cars) {
+    if (!car.isPlayer && car.driver.custom) throw new Error(`${car.driver.code} is an AI in a prize car`);
+  }
+  const ids = race.cars.map((c) => c.driver.id);
+  if (new Set(ids).size !== ids.length) throw new Error('the same driver appears twice');
+
+  // Ferrari now runs the custom driver plus one regular, not three cars.
+  const ferrari = race.cars.filter((c) => c.team.id === 'ferrari');
+  if (ferrari.length !== 2) throw new Error(`Ferrari has ${ferrari.length} cars`);
+
+  return `14 cars, ${entry.driver.code} at Ferrari alongside `
+    + `${ferrari.find((c) => !c.driver.custom).driver.code}, no AI in it`;
+});
+
+check('a custom driver scores for its team in a championship', () => {
+  const store = new ProfileStore(fakeStorage());
+  const p = store.create('Avi');
+  store.addPrizePoints(p.id, PRIZE_COST);
+  const custom = store.makeCustomDriver(p.id, { name: 'Blaze', teamId: 'ferrari' });
+
+  const champ = new Championship({ laps: 3 });
+  champ.addCustom(custom);
+
+  const entries = champ.entries();
+  if (entries.length !== 14) throw new Error(`${entries.length} entries, expected 14`);
+  const ferrari = entries.filter((e) => e.team.id === 'ferrari');
+  if (ferrari.length !== 2) throw new Error(`Ferrari fields ${ferrari.length}`);
+  if (!ferrari.some((e) => e.driver.id === custom.id)) throw new Error('custom driver not fielded');
+
+  // Win the opening round with it.
+  const order = [custom.id, ...ALL_DRIVER_IDS.filter((id) => entries.some((e) => e.driver.id === id))];
+  champ.recordRound(champ.nextTrackId, finishingOrder(order.slice(0, 14)), custom.id);
+
+  const drivers = champ.standings();
+  const top = drivers[0];
+  if (top.driver.id !== custom.id) throw new Error(`${top.driver.code} leads, not the custom driver`);
+  if (top.points !== 26) throw new Error(`custom driver scored ${top.points}, expected 25 + 1`);
+
+  const teams = champ.teamStandings();
+  const ferrariRow = teams.find((t) => t.team.id === 'ferrari');
+  if (!ferrariRow.drivers.some((d) => d.driver.id === custom.id)) {
+    throw new Error('the team table does not count the custom driver');
+  }
+  if (ferrariRow.points < 26) throw new Error(`Ferrari on ${ferrariRow.points}`);
+
+  // And it must survive the season being saved and loaded again.
+  store.saveChampionship(champ.toJSON());
+  const restored = Championship.from(store.championship());
+  const restoredTop = restored.standings()[0];
+  if (restoredTop.driver.id !== custom.id || restoredTop.points !== 26) {
+    throw new Error('the custom driver was lost when the season reloaded');
+  }
+  return `${top.driver.code} wins round 1 on ${top.points}, Ferrari on ${ferrariRow.points}, kept across a reload`;
+});
+
+check('a custom driver lasts exactly one outing', () => {
+  const store = new ProfileStore(fakeStorage());
+  const p = store.create('Avi');
+
+  // A single race uses it up.
+  store.addPrizePoints(p.id, PRIZE_COST);
+  const one = store.makeCustomDriver(p.id, { name: 'Blaze', teamId: 'ferrari' });
+  store.useCustomDriver(p.id, 'single');
+  if (!store.customDriver(p.id)) throw new Error('gone before the race even ran');
+  store.retireCustomDriver(p.id);
+  if (store.customDriver(p.id)) throw new Error('still there after its race');
+  if (store.canMakeCustomDriver(p.id)) throw new Error('a free replacement was offered');
+
+  // A season keeps it for the whole season.
+  store.addPrizePoints(p.id, PRIZE_COST);
+  const two = store.makeCustomDriver(p.id, { name: 'Bolt', teamId: 'mclaren' });
+  if (two.id === one.id) throw new Error('the second driver reused the first one\'s id');
+  store.useCustomDriver(p.id, 'championship', 'season-1');
+  const held = store.customDriver(p.id);
+  if (held.usedFor !== 'championship' || held.seasonId !== 'season-1') {
+    throw new Error('the season it belongs to was not recorded');
+  }
+
+  // Still there after a restart, so a season can be picked up again later.
+  const reopened = new ProfileStore(store.storage);
+  const same = reopened.list().find((x) => x.name === 'Avi');
+  if (reopened.customDriver(same.id)?.name !== 'Bolt') {
+    throw new Error('the driver did not survive the window closing');
+  }
+  return 'one race for a single, one whole season for a championship, then gone';
+});
+
+check('the prize screen builds a driver, and only shows when one is won', () => {
+  const store = new ProfileStore(fakeStorage());
+  const p = store.create('Avi');
+  store.addPrizePoints(p.id, PRIZE_COST);
+
+  const screen = Screens.showPrizeScreen(store.get(p.id));
+  const teams = uiRoot.countAll((e) => e.classList.contains('prize-team'));
+  if (teams !== TEAMS.length) throw new Error(`${teams} teams offered, expected ${TEAMS.length}`);
+  const box = uiRoot.find((e) => e.classList.contains('prize-name'));
+  if (!box) throw new Error('nowhere to type a name');
+  box.value = 'Blaze';
+
+  // Pick a team, then create.
+  chooseCard((e) => e.classList.contains('prize-team'));
+  chooseCard((e) => e.classList.contains('action-card')
+    && e.children.some((c) => c.textContent === 'Create my driver'));
+
+  return screen.then((choice) => {
+    if (!choice) throw new Error('the prize screen came back empty');
+    if (choice.name !== 'Blaze') throw new Error(`name came back as "${choice.name}"`);
+    const made = store.makeCustomDriver(p.id, choice);
+    if (!made) throw new Error('the choice could not be turned into a driver');
+
+    // Now it shows up on the driver screen, and nowhere else.
+    const withPrize = Screens.showDriverSelect(0, [], 1, store.get(p.id));
+    const shown = uiRoot.countAll((e) => e.classList.contains('custom-driver'));
+    if (shown !== 1) throw new Error(`${shown} custom cards on the driver screen`);
+    pressKey('Escape');
+
+    store.retireCustomDriver(p.id);
+    const without = Screens.showDriverSelect(0, [], 1, store.get(p.id));
+    const gone = uiRoot.countAll((e) => e.classList.contains('custom-driver'));
+    if (gone !== 0) throw new Error('the custom card is still there after it was used');
+    pressKey('Escape');
+
+    return Promise.allSettled([withPrize, without]).then(() =>
+      `${TEAMS.length} teams offered, "${choice.name}" created, card appears then disappears`);
+  });
+});
+
+/**
+ * The three seconds between the flag and the results, which is where the message and
+ * the confetti live.
+ */
+check('the celebration says the right thing and lasts three seconds', async () => {
+  const wanted = {
+    podium: 'Congrats, you got on the podium!',
+    try: 'Good Try. Keep on racing.',
+    champion: 'You are the Champions! Congrats',
+  };
+
+  for (const [kind, text] of Object.entries(wanted)) {
+    const started = Date.now();
+    const p = Screens.showCelebration(kind, { subtitle: 'test' });
+    const shown = uiRoot.find((e) => e.classList.contains('celebration-text'));
+    if (!shown) throw new Error(`${kind}: nothing on screen`);
+    if (shown.textContent !== text) {
+      throw new Error(`${kind} says "${shown.textContent}", expected "${text}"`);
+    }
+    // Confetti for the good news, and none for the consolation.
+    const bits = uiRoot.countAll((e) => e.classList.contains('confetti-bit'));
+    if (kind === 'try' && bits > 0) throw new Error('confetti on a non-podium finish');
+    if (kind !== 'try' && bits < 20) throw new Error(`${kind} only got ${bits} pieces of confetti`);
+
+    await p;
+    const waited = (Date.now() - started) / 1000;
+    if (waited < CELEBRATION_SECONDS - 0.2 || waited > CELEBRATION_SECONDS + 1.5) {
+      throw new Error(`${kind} was on screen for ${waited.toFixed(1)}s`);
+    }
+  }
+  return `all three messages, confetti on the good ones, ${CELEBRATION_SECONDS}s each`;
+});
+
+/* --------------------------- championship --------------------------- */
 
 check('a championship scores every race the way the points table says', () => {
   const champ = new Championship({ laps: 3 });
@@ -1447,7 +1714,7 @@ check('a finished championship round shows the points on the results screen', ()
  * warning from node, which says nothing about which test it was. Time each one out
  * and report it as an ordinary failure instead.
  */
-function withTimeout(promise, name, ms = 8000) {
+function withTimeout(promise, name, ms = 20000) {
   return Promise.race([
     promise,
     new Promise((_, reject) => {
