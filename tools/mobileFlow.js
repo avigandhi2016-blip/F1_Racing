@@ -109,19 +109,24 @@ function pointer(target, type, x, y, id = 1) {
   log(onScreen, 'the on-screen controls appear for the race',
     `joystick zone and ${count('.touch-btn')} buttons`);
 
-  // Big enough to hit: the smallest button must be a comfortable thumb target.
-  const sizes = [...document.querySelectorAll('.touch-btn')]
+  // Big enough to hit. Measured in STAGE units with offsetWidth - a bounding rect
+  // comes back multiplied by however much the stage is scaled, which is a different
+  // number on every screen and tells you nothing about the layout.
+  const stageSizes = [...document.querySelectorAll('.touch-btn')]
+    .map((b) => b.offsetWidth);
+  const realSizes = [...document.querySelectorAll('.touch-btn')]
     .map((b) => Math.round(b.getBoundingClientRect().width));
-  log(Math.min(...sizes) >= 60, 'the buttons are big enough to tap',
-    `button widths ${sizes.join(', ')} px`);
+  log(Math.min(...stageSizes) >= 36, 'the buttons are big enough to tap',
+    `${stageSizes.join(', ')} stage px - ${realSizes.join(', ')} real px at this size`);
 
   // They must not sit on top of the HUD: the HUD is given a shorter box on mobile.
+  // Both figures are in stage units, so they are actually comparable.
   const full = game.computeViewports(1)[0];
   const hudBox = game.hudRect(full);
-  const buttons = document.querySelector('.touch-buttons').getBoundingClientRect();
-  log(hudBox.h < full.h && hudBox.h <= buttons.top + 4, 'the HUD is kept clear of the controls',
-    `HUD gets the top ${hudBox.h.toFixed(0)} px of ${full.h.toFixed(0)}, `
-    + `buttons start at ${buttons.top.toFixed(0)} px`);
+  const buttonsTop = document.querySelector('.touch-buttons').offsetTop;
+  log(hudBox.h < full.h && hudBox.h <= buttonsTop + 4, 'the HUD is kept clear of the controls',
+    `HUD gets the top ${hudBox.h.toFixed(0)} of ${full.h.toFixed(0)} stage px, `
+    + `buttons start at ${buttonsTop} px`);
 
   report.classList.add('away');   // out of the way while the controls are used
 
@@ -140,6 +145,12 @@ function pointer(target, type, x, y, id = 1) {
   await ticks(4);
   const left = game.input.driveInput(0, 1);
 
+  // Let go of the stick BEFORE checking the keyboard. Held, the two combine - which is
+  // the point of them combining - and a full-lock stick one way exactly cancels a key
+  // the other, leaving zero and telling us nothing about direction.
+  pointer(zone, 'pointerup', cx - 70, cy);
+  await ticks(3);
+
   // Compare against the keyboard, which is the direction that was signed off.
   game.input.keyDown('ArrowRight');
   const keyRight = game.input.driveInput(0, 1);
@@ -151,7 +162,10 @@ function pointer(target, type, x, y, id = 1) {
     `drag right ${right.steer.toFixed(2)}, drag left ${left.steer.toFixed(2)}, `
     + `right arrow ${keyRight.steer.toFixed(2)}`);
 
-  // Drag up to accelerate, down to brake.
+  // Drag up to accelerate, down to brake. A fresh thumb down, since the last one was
+  // lifted for the keyboard comparison above.
+  pointer(zone, 'pointerdown', cx, cy);
+  await ticks(2);
   pointer(zone, 'pointermove', cx, cy - 70);
   await ticks(4);
   const up = game.input.driveInput(0, 1);

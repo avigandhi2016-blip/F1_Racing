@@ -37,6 +37,17 @@ Close the window and everyone is still there next time. Two things to know:
   detects this and says so in an orange box on the who's-driving screen, instead of
   letting you build up a record that quietly disappears.
 
+### The screen
+
+The game runs at a fixed **640x360** internally and is scaled up to fill your window,
+keeping 16:9 exactly. A bigger window makes it bigger, a smaller one makes it smaller,
+and it is never stretched or squashed - any space left over is plain black, like the
+bars either side of a widescreen film.
+
+That is a requirement of the Poki games platform, and it has a nice side effect: the
+game looks and plays identically on every screen, because everything - the 3D view, the
+HUD, the menus, the touch controls - is laid out in the same 640x360 box.
+
 ### Controls
 
 | | 1 Player | 2 Players — Player 1 | 2 Players — Player 2 |
@@ -54,8 +65,9 @@ There are four camera views — back of car, cockpit, roof, and bird's-eye — a
 can switch between them at any time, including during a replay.
 
 In two-player mode the screen splits **top and bottom** — player 1 above, player 2
-below — and each half has its own camera, its own HUD and its own lighting. Both
-halves are sized to the area genuinely visible on screen, so neither is clipped.
+below — and each half has its own camera, its own HUD and its own lighting. The two
+halves are exactly half the 640×360 stage each, so neither can ever be clipped
+whatever the window is doing.
 
 ### Steering sensitivity
 
@@ -208,6 +220,7 @@ change the number, save, and reload the browser page.
 
 | What | Where | Look for |
 |---|---|---|
+| The fixed resolution | `src/ui/layout.js` | `STAGE_W`, `STAGE_H` |
 | Race lengths and pit laps | `src/race/raceState.js` | `RACE_LENGTHS` |
 | Championship points | `src/championship.js` | `POINTS` |
 | What a podium and a title pay | `src/profiles.js` | `PODIUM_POINTS`, `TITLE_POINTS` |
@@ -345,6 +358,7 @@ There are also browser test pages, which need the server running (`node server.c
 Run them from a terminal with:
 
 ```
+node tools/runBrowserTest.mjs overflow
 node tools/runBrowserTest.mjs championshipFlow
 node tools/runBrowserTest.mjs mobileFlow
 node tools/runBrowserTest.mjs prizeFlow
@@ -359,6 +373,9 @@ pages with `chrome --headless --dump-dom` instead prints the page part-way throu
 makes a long test look as though it stopped early — which is exactly what it did.
 
 - `/tools/browserTest.html` — 9 checks using real WebGL
+- `/tools/overflow.html` — loads every menu and measures it against the 640×360 stage.
+  A screen needing 400 px of height has 40 px of itself off the bottom where nobody
+  can reach it, and this is what catches that
 - `/tools/championshipFlow.html` — starts a championship in the real game and checks
   round 1 is on the grid, saved, and pitting on the right lap. Takes about 6 seconds
 - `/tools/mobileFlow.html` — works the on-screen controls with real touch events and
@@ -372,7 +389,8 @@ makes a long test look as though it stopped early — which is exactly what it d
   at opposite ends of the circuit, which is when lighting problems show up)
 - `/tools/menu.html?screen=driver` — one menu screen on its own (also `title`,
   `track`, `profiles`, `profiles-empty`, `profiles-blocked`, `event`, `event-saved`,
-  `season`, `standings`, `champion`)
+  `season`, `standings`, `champion`, `prize`, `driver-custom`, `celebrate-podium`,
+  `celebrate-try`, `celebrate-champion`)
 - `/tools/persistence.html?step=write` — proves saved players survive the window
   closing. Open it with `?step=write`, close the browser completely, reopen it with
   `?step=read`, and it checks everything the first window saved is still there.
@@ -405,6 +423,7 @@ src/
   render/cameras.js      the four camera views
   ui/hud.js              the in-race display
   ui/screens.js          menus and the results table
+  ui/layout.js           the fixed 640x360 stage, and the split-screen panes
   audio/audio.js         all sound, synthesised
 tools/                   the test scripts above
 ```

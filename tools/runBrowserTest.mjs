@@ -28,6 +28,7 @@ const PAGES = {
   championshipFlow: 'tools/championshipFlow.html',
   mobileFlow: 'tools/mobileFlow.html',
   prizeFlow: 'tools/prizeFlow.html',
+  overflow: 'tools/overflow.html',
   playthrough: 'tools/playthrough.html',
   browserTest: 'tools/browserTest.html',
   persistence: 'tools/persistence.html',

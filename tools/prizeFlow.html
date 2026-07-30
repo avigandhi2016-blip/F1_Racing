@@ -15,9 +15,11 @@
   </style>
 </head>
 <body>
-  <canvas id="scene"></canvas>
-  <canvas id="hud"></canvas>
-  <div id="ui"></div>
+  <div id="stage">
+    <canvas id="scene" width="640" height="360"></canvas>
+    <canvas id="hud" width="640" height="360"></canvas>
+    <div id="ui"></div>
+  </div>
   <div class="rotate-hint"><div>Turn your phone sideways to race.</div></div>
   <div id="report">running…</div>
   <script type="module" src="./prizeFlow.js"></script>

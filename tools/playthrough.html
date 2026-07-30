@@ -16,10 +16,12 @@
 </head>
 <body>
   <!-- Same shell as index.html, so main.js finds everything it expects. -->
-  <canvas id="scene"></canvas>
-  <canvas id="hud"></canvas>
-  <div id="ui"></div>
-  <div id="corner-help">M mutes the sound</div>
+  <div id="stage">
+    <canvas id="scene" width="640" height="360"></canvas>
+    <canvas id="hud" width="640" height="360"></canvas>
+    <div id="ui"></div>
+    <div id="corner-help">M mutes the sound</div>
+  </div>
   <div id="report">starting…</div>
   <script type="module" src="playthrough.js"></script>
 </body>

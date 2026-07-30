@@ -7,8 +7,19 @@
  */
 import { VIEW_LABELS } from '../render/cameras.js';
 import { teamName } from '../data/teams.js';
+import { STAGE_H } from './layout.js';
 
 const FONT = '"Segoe UI", Roboto, system-ui, sans-serif';
+
+/*
+ * How much of the stage's height a pane has, as a fraction, and what fits in it.
+ *
+ * A full pane is the whole 360. Half that is a split screen, and a phone loses the
+ * bottom strip to the on-screen controls. Written as fractions of the stage rather
+ * than as pixel counts, so they still mean something if the stage size ever changes.
+ */
+const FULL_HEIGHT = 0.83;   // above this: the mini-map fits and the board can be full
+const BOARD_MIN = 0.61;     // below this: no room for a leaderboard at all
 
 export function formatTime(t, showMinutes = true) {
   if (t === null || t === undefined || !isFinite(t)) return '--.---';
@@ -100,8 +111,12 @@ export class Hud {
     // Width counts as well as height. A side-by-side split halves the width while
     // leaving the height alone, and sizing on height only would let the speedometer
     // and the leaderboard overrun the edges of a narrow pane.
+    // Every size below is written against a 720-unit-tall reference and scaled to the
+    // pane, so a full 360-tall stage pane comes out at half size. The floor matters:
+    // a split-screen pane is only 180 tall, and text below about seven pixels stops
+    // being readable once the stage is blown up, however big the screen is.
     const basis = Math.min(rect.h, rect.w * 0.62);
-    const u = Math.max(0.58, Math.min(1.15, 0.5 + 0.5 * (basis / 1000)));
+    const u = Math.max(0.34, Math.min(0.55, basis / 720));
     const s = (v) => v * u;
 
     ctx.save();
@@ -117,7 +132,7 @@ export class Hud {
     // On a phone the HUD is squeezed into the strip above the controls, and there is
     // not the height for both the mini-map and the speedometer down the right-hand
     // side. The speedometer wins: you need it constantly, the map only occasionally.
-    if (rect.h >= 300) this.drawMinimap(ctx, rect, s, car, race);
+    if (rect.h >= STAGE_H * FULL_HEIGHT) this.drawMinimap(ctx, rect, s, car, race);
     this.drawNearby(ctx, rect, s, car, race);
     this.drawTopSpeed(ctx, rect, s);
     this.drawPit(ctx, rect, s, car, race);
@@ -260,12 +275,12 @@ export class Hud {
     // Below this there is no room for it at all - a phone in landscape with the
     // controls taking the bottom strip. Position and lap are in the readout underneath
     // anyway, and the full order is on the results screen.
-    if (rect.h < 220) {
+    if (rect.h < STAGE_H * BOARD_MIN) {
       this.leaderboardBottom = s(24);
       return;
     }
 
-    const short = rect.h < 300;
+    const short = rect.h < STAGE_H * FULL_HEIGHT;
     const show = new Set(short ? [] : [0, 1, 2]);
     for (let d = -1; d <= 1; d++) {
       const i = myIndex + d;
@@ -528,7 +543,7 @@ export class Hud {
     // ended. On a phone there is no leaderboard and the far-left column belongs to the
     // lap and position readout, so the feed moves along into the empty top-middle -
     // still out of the driving view, still off to one side.
-    const tight = rect.h < 220;
+    const tight = rect.h < STAGE_H * BOARD_MIN;
     const x = tight ? rect.w * 0.24 : s(24);
     let y = tight ? s(16) : (this.leaderboardBottom ?? s(210)) + s(14);
     const rowH = s(24);

@@ -162,7 +162,8 @@ const Screens = await import('../src/ui/screens.js');
 const { InputManager } = await import('../src/input.js');
 const { Vehicle, ASSIST_PRESETS, STEERING_LEVELS, playerAssist, DEFAULT_STEERING_LEVEL } =
   await import('../src/physics/vehicle.js');
-const { computeViewports, isSideBySide } = await import('../src/ui/layout.js');
+const { computeViewports, isSideBySide, fitStage, stageScale, stageSize, STAGE_W, STAGE_H } =
+  await import('../src/ui/layout.js');
 const { RACE_LENGTHS } = await import('../src/race/raceState.js');
 const { driveLaps } = await import('./keyboardDriver.mjs');
 const { ProfileStore, ordinal, PRIZE_COST, PODIUM_POINTS, TITLE_POINTS } =
@@ -457,6 +458,117 @@ check('split-screen panes tile the window exactly', () => {
     }
     const two = computeViewports(2, w, h);
     notes.push(`${w}x${h} ${isSideBySide(two) ? 'side-by-side' : 'stacked'}`);
+  }
+  return notes.join(', ');
+});
+
+/**
+ * The whole game is 640x360 and is scaled to fit. This is the check that it really is
+ * fixed: the internal size must never move, the scale must be the same in both
+ * directions so nothing is stretched, and the result must always fit on screen.
+ */
+check('the game is always 640x360 and scales without stretching', () => {
+  const windows = [
+    [1920, 1080], [1366, 768], [1280, 720],     // exactly 16:9
+    [1440, 900], [1024, 768], [800, 600],       // taller than 16:9
+    [2560, 1080], [1348, 480],                  // wider than 16:9
+    [640, 360], [320, 180],                     // exact size, and smaller
+    [500, 300], [1365, 767],                    // awkward numbers
+  ];
+  const notes = [];
+
+  for (const [w, h] of windows) {
+    const fit = fitStage(null, { w, h });
+
+    // The internal resolution never moves.
+    const stage = stageSize();
+    if (stage.w !== 640 || stage.h !== 360) {
+      throw new Error(`the stage became ${stage.w}x${stage.h}`);
+    }
+
+    // One scale for both axes is what stops it stretching.
+    const aspect = fit.width / fit.height;
+    if (Math.abs(aspect - 640 / 360) > 1e-9) {
+      throw new Error(`${w}x${h}: drawn at ${aspect.toFixed(4)}, not 16:9`);
+    }
+
+    // It has to fit, and it has to be the biggest that fits.
+    if (fit.width > w + 1e-9 || fit.height > h + 1e-9) {
+      throw new Error(`${w}x${h}: overflows at ${fit.width}x${fit.height}`);
+    }
+    const fitsWidth = Math.abs(fit.width - w) < 1e-6;
+    const fitsHeight = Math.abs(fit.height - h) < 1e-6;
+    if (!fitsWidth && !fitsHeight) {
+      throw new Error(`${w}x${h}: only ${fit.width.toFixed(0)}x${fit.height.toFixed(0)} `
+        + '- could have been bigger');
+    }
+
+    // Centred, with the leftover space split evenly.
+    if (fit.left < 0 || fit.top < 0) throw new Error(`${w}x${h}: positioned off screen`);
+    if (Math.abs((w - fit.width) / 2 - fit.left) > 1) throw new Error(`${w}x${h}: not centred`);
+    if (Math.abs((h - fit.height) / 2 - fit.top) > 1) throw new Error(`${w}x${h}: not centred`);
+
+    // A bigger window scales up; a smaller one scales down. Never distorted either way.
+    if (stageScale() !== fit.scale) throw new Error('the reported scale disagrees');
+    notes.push(`${w}x${h} at ${fit.scale.toFixed(2)}x`);
+  }
+
+  // And the scale really is what a mouse position has to be divided by.
+  fitStage(null, { w: 1280, h: 720 });
+  if (Math.abs(stageScale() - 2) > 1e-9) throw new Error('1280x720 should be exactly 2x');
+  return notes.slice(0, 6).join(', ') + `, ... ${windows.length} window sizes`;
+});
+
+check('the two panes tile the 640x360 stage exactly', () => {
+  const panes = computeViewports(2, STAGE_W, STAGE_H);
+  const area = panes.reduce((sum, p) => sum + p.w * p.h, 0);
+  if (area !== STAGE_W * STAGE_H) {
+    throw new Error(`panes cover ${area} of ${STAGE_W * STAGE_H}`);
+  }
+  if (panes[0].y !== 0 || panes[1].y !== panes[0].h) throw new Error('panes are not stacked');
+  if (isSideBySide(panes)) throw new Error('player 2 should be underneath, not beside');
+  for (const p of panes) {
+    if (p.x + p.w > STAGE_W || p.y + p.h > STAGE_H) throw new Error('a pane leaves the stage');
+  }
+  return `player 1 ${panes[0].w}x${panes[0].h} on top, player 2 ${panes[1].w}x${panes[1].h} below`;
+});
+
+check('every HUD element stays inside the stage, split screen and all', () => {
+  const hud = new Hud(track);
+  const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  const note = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    bounds.minX = Math.min(bounds.minX, x); bounds.maxX = Math.max(bounds.maxX, x);
+    bounds.minY = Math.min(bounds.minY, y); bounds.maxY = Math.max(bounds.maxY, y);
+  };
+  const tracking = stubContext2D();
+  for (const m of ['fillText', 'strokeText']) tracking[m] = (t, x, y) => note(x, y);
+  tracking.fillRect = (x, y, w, h) => { note(x, y); note(x + w, y + h); };
+  tracking.arc = (x, y, r) => { note(x - r, y - r); note(x + r, y + r); };
+  tracking.roundRect = (x, y, w, h) => { note(x, y); note(x + w, y + h); };
+
+  // Full screen, the split screen, and the shorter box a phone's controls leave.
+  const panes = [
+    ...computeViewports(1, STAGE_W, STAGE_H),
+    ...computeViewports(2, STAGE_W, STAGE_H),
+    { x: 0, y: 0, w: STAGE_W, h: 291 },
+  ];
+  const notes = [];
+  for (const vp of panes) {
+    bounds.minX = bounds.minY = Infinity; bounds.maxX = bounds.maxY = -Infinity;
+    hud.addMessage('Overtake on LEC', 3, { tone: 'good' });
+    hud.addMessage('HAM got past', 3, { tone: 'bad' });
+    hud.draw(tracking, vp, {
+      car: race.players[0], race, cameraView: 'chase', isReplay: false, label: 'P1',
+    });
+    const slack = 2;
+    if (bounds.minX < -slack || bounds.minY < -slack
+        || bounds.maxX > vp.w + slack || bounds.maxY > vp.h + slack) {
+      throw new Error(`pane ${vp.w}x${vp.h}: HUD spans `
+        + `${bounds.minX.toFixed(0)}..${bounds.maxX.toFixed(0)} x `
+        + `${bounds.minY.toFixed(0)}..${bounds.maxY.toFixed(0)}`);
+    }
+    notes.push(`${vp.w}x${vp.h} ok`);
   }
   return notes.join(', ');
 });
