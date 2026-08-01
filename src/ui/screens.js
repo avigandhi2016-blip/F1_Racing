@@ -16,6 +16,7 @@ import { formatTime } from './hud.js';
 import { MAX_NAME, ordinal, cleanName, PRIZE_COST } from '../profiles.js';
 import { customEntry } from '../data/teams.js';
 import { CALENDAR } from '../championship.js';
+import { controlLabel } from '../input.js';
 
 const root = () => document.getElementById('ui');
 
@@ -199,12 +200,22 @@ export function showTitle(device = 'desktop') {
       {
         mode: 1, title: '1 Player',
         desc: 'You against 13 AI drivers.',
-        keys: 'Arrow keys to drive · Shift to change camera',
+        keys: controlLabel(0, 1),
       },
       {
         mode: 2, title: '2 Players',
-        desc: 'Split screen, you and a friend against 12 AI drivers.',
-        keys: 'P1: WASD + C · P2: Arrow keys + Shift',
+        desc: 'Split top and bottom, against 12 AI drivers.',
+        keys: `P1 ${controlLabel(0, 2)} · P2 ${controlLabel(1, 2)}`,
+      },
+      {
+        mode: 3, title: '3 Players',
+        desc: 'Three columns: P1 left, P3 middle, P2 right.',
+        keys: `P3 ${controlLabel(2, 3)}`,
+      },
+      {
+        mode: 4, title: '4 Players',
+        desc: 'Quarters: P4 and P1 on top, P3 and P2 below.',
+        keys: `P3 ${controlLabel(2, 4)} · P4 ${controlLabel(3, 4)}`,
       },
       {
         mode: 'device', title: 'Change device',
@@ -221,7 +232,10 @@ export function showTitle(device = 'desktop') {
       grid.appendChild(card);
       cards.push(card);
     }
-    grid.style.setProperty('--cols', String(modes.length));
+    // The player counts sit in one row with "change device" underneath, so the arrow
+    // keys step along the choices and down to the way out.
+    const columns = device === 'mobile' ? 2 : modes.length - 1;
+    grid.style.setProperty('--cols', String(columns));
     wrap.appendChild(grid);
     wrap.appendChild(hint(device === 'mobile'
       ? 'Tap a card to choose'
@@ -229,7 +243,7 @@ export function showTitle(device = 'desktop') {
     ui.appendChild(wrap);
 
     const teardown = makeSelectable(cards, {
-      columns: modes.length,
+      columns,
       onChoose: (i) => { teardown(); resolve(modes[i].mode); },
     });
   });
@@ -250,7 +264,7 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
     const ui = clear();
     const wrap = el('div', 'screen');
 
-    const who = mode === 2 ? `Player ${playerIndex + 1}: who's driving?` : "Who's driving?";
+    const who = mode > 1 ? `Player ${playerIndex + 1}: who's driving?` : "Who's driving?";
     wrap.appendChild(header(who,
       'Your steering, your best laps and your results are saved under your name, '
       + 'on this computer only.'));
@@ -821,7 +835,20 @@ function standingsHead(title, labels) {
 /* ------------------------ team / driver select --------------------- */
 
 /** Remembers each player's steering choice between races. */
-const rememberedSteering = [DEFAULT_STEERING_LEVEL, DEFAULT_STEERING_LEVEL];
+const rememberedSteering = [
+  DEFAULT_STEERING_LEVEL, DEFAULT_STEERING_LEVEL,
+  DEFAULT_STEERING_LEVEL, DEFAULT_STEERING_LEVEL,
+];
+
+/**
+ * Where each player's half, third or quarter of the screen is, by player count.
+ * Must match computeViewports in ui/layout.js - this is only the wording of it.
+ */
+const WHERE = {
+  2: ['top half', 'bottom half'],
+  3: ['left column', 'right column', 'middle column'],
+  4: ['top right', 'bottom right', 'bottom left', 'top left'],
+};
 
 /**
  * @param playerIndex 0 or 1
@@ -834,10 +861,14 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
     const wrap = el('div', 'screen');
 
     const who = profile ? `${profile.name}: choose your driver`
-      : (mode === 2 ? `Player ${playerIndex + 1}` : 'Choose your driver');
-    wrap.appendChild(header(who, mode === 2
-      ? 'Pick your steering, then a driver. Player 2 cannot take Player 1\'s driver.'
-      : 'Pick your steering, then a driver. The 13 AI cars take every other driver.'));
+      : (mode > 1 ? `Player ${playerIndex + 1}` : 'Choose your driver');
+    // In a shared race, remind this player which keys are theirs and where on the
+    // screen they will be looking - which is the thing everybody forgets.
+    const seat = mode > 1
+      ? `Player ${playerIndex + 1}${WHERE[mode]?.[playerIndex] ? `, ${WHERE[mode][playerIndex]}` : ''}`
+        + ` · ${controlLabel(playerIndex, mode)}`
+      : `Pick your steering, then a driver. The ${14 - mode} AI cars take every other driver.`;
+    wrap.appendChild(header(who, seat));
 
     /* --- steering sensitivity --- */
     let steering = profile?.settings.steering
@@ -1278,7 +1309,7 @@ export function showResults(race, track, options = {}) {
       names.appendChild(el('div', 'row-name', driverName(r.driver)));
       const sub = el('div', 'row-sub');
       sub.textContent = r.car.isPlayer
-        ? (race.mode === 2 ? `PLAYER ${r.car.playerIndex + 1}` : 'YOU')
+        ? (race.mode > 1 ? `PLAYER ${r.car.playerIndex + 1}` : 'YOU')
         : `from P${r.gridPosition}`;
       names.appendChild(sub);
       d.appendChild(names);

@@ -21,7 +21,7 @@ The first thing the game asks is who is driving. Each person gets their own prof
 their steering setting, their best lap on every circuit, and their record of races,
 wins, podiums and fastest laps. Pick yours, or choose **Add player** and type a name.
 
-In two-player mode you each pick your own, so your records stay separate.
+In a shared race you each pick your own, so your records stay separate.
 
 Profiles are saved **on this computer only** — in the browser's own storage. There
 are no passwords, no accounts to sign up for, and nothing is sent anywhere. To remove
@@ -50,24 +50,41 @@ HUD, the menus, the touch controls - is laid out in the same 640x360 box.
 
 ### Controls
 
-| | 1 Player | 2 Players — Player 1 | 2 Players — Player 2 |
-|---|---|---|---|
-| Accelerate | ↑ | W | ↑ |
-| Brake / reverse | ↓ | S | ↓ |
-| Steer left | ← | A | ← |
-| Steer right | → | D | → |
-| Change camera | Shift | C | Shift |
+Up to **four people on one keyboard**. Each player has their own keys, their own part
+of the screen, their own camera and their own HUD.
+
+| | Player 1 | Player 2 | Player 3 | Player 4 |
+|---|---|---|---|---|
+| Accelerate | W | ↑ | T | I |
+| Brake / reverse | S | ↓ | G | K |
+| Steer left | A | ← | F | J |
+| Steer right | D | → | H | L |
+| Change camera | C | Shift | B | M |
+
+**On your own you use the arrow keys and Shift**, not WASD — playing solo has not
+changed. Players 3 and 4 only come alive when there is a car for them: player 3's keys
+do nothing in a 1 or 2 player race, and player 4's do nothing in anything but a
+4-player race.
 
 In the menus: **arrow keys** to move, **Enter** to choose, **Esc** to go back.
-**M** mutes the sound. Reverse engages after the car has come to a stop.
+**M** mutes the sound — except in a 4-player race, where M is player 4's camera key.
+Reverse engages after the car has come to a stop.
 
 There are four camera views — back of car, cockpit, roof, and bird's-eye — and you
 can switch between them at any time, including during a replay.
 
-In two-player mode the screen splits **top and bottom** — player 1 above, player 2
-below — and each half has its own camera, its own HUD and its own lighting. The two
-halves are exactly half the 640×360 stage each, so neither can ever be clipped
-whatever the window is doing.
+### Sharing the screen
+
+| Players | Layout |
+|---|---|
+| 2 | **Top and bottom** — P1 above, P2 below |
+| 3 | **Three columns** — P1 left, P3 middle, P2 right |
+| 4 | **Four quarters** — P4 top left, P1 top right, P3 bottom left, P2 bottom right |
+
+Every pane is an exact share of the 640×360 stage, so no one's view can be clipped
+whatever the window is doing, and each has its own lighting so nobody's half goes dark
+when the cars get far apart. The HUD shrinks to suit the space: a quarter of the screen
+drops the mini-map and the leaderboard and keeps position, lap, time and speed.
 
 ### Steering sensitivity
 
@@ -90,8 +107,8 @@ Measured, not guessed: driven by a simulated player mashing keys at random in
 traffic — far worse than anyone could really drive — *Normal* spins about a third as
 often as *Very sharp*, and driving it normally does not spin it at all.
 
-In two-player mode each player sets their own on their own screen, so one of you can
-run *Very calm* while the other runs *Sharp*.
+In a shared race each player sets their own on their own screen, so one of you can run
+*Very calm* while another runs *Sharp*.
 
 This only affects human players. The AI always gets the car's full steering response,
 so no setting here can make the AI drive badly. If you want to change what the five
@@ -201,8 +218,9 @@ re-run, so the result stands — as it would in a real season.
   top-speed flash. Race messages — overtakes, the pit lane, the marshals — arrive as
   a small feed down the left-hand side, deliberately clear of the view ahead. Only
   the start and the chequered flag get the middle of the screen.
-- **Split-screen 2-player**, stacked top and bottom, each half with its own camera,
-  its own HUD and its own steering sensitivity.
+- **Up to four players on one keyboard** - stacked for two, three columns for three,
+  four quarters for four. Each pane has its own camera, its own HUD and its own
+  steering sensitivity.
 - **1-minute replay** of your best moments — spins, top speeds, overtakes, close
   battles and the finish — in the order they happened, with the HUD still up, ending
   on the final classification.
@@ -359,6 +377,8 @@ Run them from a terminal with:
 
 ```
 node tools/runBrowserTest.mjs overflow
+node tools/runBrowserTest.mjs multiFlow
+node tools/runBrowserTest.mjs multiFlow --query p=3
 node tools/runBrowserTest.mjs championshipFlow
 node tools/runBrowserTest.mjs mobileFlow
 node tools/runBrowserTest.mjs prizeFlow
@@ -378,6 +398,9 @@ makes a long test look as though it stopped early — which is exactly what it d
   can reach it, and this is what catches that
 - `/tools/championshipFlow.html` — starts a championship in the real game and checks
   round 1 is on the grid, saved, and pitting on the right lap. Takes about 6 seconds
+- `/tools/multiFlow.html` — takes the real game into a 3 or 4 player race and checks
+  each player is looking at the right part of the screen and that each set of keys
+  drives only its own car
 - `/tools/mobileFlow.html` — works the on-screen controls with real touch events and
   checks the car responds and the HUD stays clear of them
 - `/tools/prizeFlow.html` — the whole prize story: earn 100 points, build a driver,
@@ -385,8 +408,9 @@ makes a long test look as though it stopped early — which is exactly what it d
   the championship version, `?device=mobile` to run it on the touch controls
 - `/tools/playthrough.html` — drives the actual game through the menus and races it
 - `/tools/screenshot.html` — all four camera views side by side, for eyeballing
-- `/tools/splitscreen.html` — the two-player split (add `?far=1` to put the players
-  at opposite ends of the circuit, which is when lighting problems show up)
+- `/tools/splitscreen.html` — the shared-screen layouts (add `?p=3` or `?p=4`, and
+  `?far=1` to put two players at opposite ends of the circuit, which is when lighting
+  problems show up)
 - `/tools/menu.html?screen=driver` — one menu screen on its own (also `title`,
   `track`, `profiles`, `profiles-empty`, `profiles-blocked`, `event`, `event-saved`,
   `season`, `standings`, `champion`, `prize`, `driver-custom`, `celebrate-podium`,

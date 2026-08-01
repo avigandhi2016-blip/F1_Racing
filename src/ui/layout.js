@@ -108,28 +108,81 @@ export function onViewportChange(fn) {
 }
 
 /**
- * @param count  1 or 2 players
- * @param w      window width in CSS pixels
- * @param h      window height in CSS pixels
- * @returns array of { x, y, w, h }, top-left origin
+ * @param count  1 to 4 players
+ * @param w      stage width
+ * @param h      stage height
+ * @returns array of { x, y, w, h }, top-left origin, INDEXED BY PLAYER
  *
- * Two players are stacked: player 1 on top, player 2 underneath.
+ * The array is in player order, not reading order: `viewports[0]` is always player
+ * 1's, wherever on the screen that happens to be. Everything downstream - cameras,
+ * HUD, audio - just uses its own index, so the seating plan lives here and nowhere
+ * else.
  *
- * The top pane takes the rounded-down half and the bottom pane takes the remainder,
- * so the two together always cover the window exactly, even when the height is an
- * odd number of pixels. Splitting both at h/2 would leave a one-pixel seam.
+ *   1 player    the whole stage
+ *   2 players   stacked, player 1 on top, player 2 underneath
+ *   3 players   three columns: player 1 left, player 3 middle, player 2 right
+ *   4 players   quarters: player 4 top left,    player 1 top right
+ *                         player 3 bottom left, player 2 bottom right
+ *
+ * Panes always tile the stage exactly. Each split takes the rounded-down share and
+ * gives the remainder to the last pane, so an odd width or height cannot leave a
+ * one-pixel seam - which is what "somebody's screen is cut off" looks like.
  */
 export function computeViewports(count, w, h) {
   if (count <= 1) return [{ x: 0, y: 0, w, h }];
 
-  const half = Math.floor(h / 2);
-  return [
-    { x: 0, y: 0, w, h: half },
-    { x: 0, y: half, w, h: h - half },
-  ];
+  if (count === 2) {
+    const half = Math.floor(h / 2);
+    return [
+      { x: 0, y: 0, w, h: half },
+      { x: 0, y: half, w, h: h - half },
+    ];
+  }
+
+  if (count === 3) {
+    const third = Math.floor(w / 3);
+    const left = { x: 0, y: 0, w: third, h };
+    const middle = { x: third, y: 0, w: third, h };
+    const right = { x: third * 2, y: 0, w: w - third * 2, h };
+    // Player 1 left, player 2 right, player 3 in the middle between them.
+    return [left, right, middle];
+  }
+
+  const halfW = Math.floor(w / 2);
+  const halfH = Math.floor(h / 2);
+  const topLeft = { x: 0, y: 0, w: halfW, h: halfH };
+  const topRight = { x: halfW, y: 0, w: w - halfW, h: halfH };
+  const bottomLeft = { x: 0, y: halfH, w: halfW, h: h - halfH };
+  const bottomRight = { x: halfW, y: halfH, w: w - halfW, h: h - halfH };
+  // Player 1 top right, player 2 bottom right, player 3 bottom left, player 4 top left.
+  return [topRight, bottomRight, bottomLeft, topLeft];
 }
 
 /** True when a two-player layout is split left/right rather than top/bottom. */
 export function isSideBySide(viewports) {
   return viewports.length > 1 && viewports[1].x > 0;
+}
+
+/**
+ * The lines between the panes, as rectangles to fill.
+ *
+ * Worked out from the panes themselves rather than from the player count: every pane
+ * edge that is not a stage edge is an internal join and gets a line. That way the
+ * dividers cannot disagree with the layout above, however it changes.
+ */
+export function dividers(viewports, w, h, thickness = 2) {
+  if (!viewports || viewports.length < 2) return [];
+  const verticals = new Set();
+  const horizontals = new Set();
+
+  for (const vp of viewports) {
+    if (vp.x > 0) verticals.add(vp.x);
+    if (vp.y > 0) horizontals.add(vp.y);
+  }
+
+  const half = thickness / 2;
+  return [
+    ...[...verticals].map((x) => ({ x: x - half, y: 0, w: thickness, h })),
+    ...[...horizontals].map((y) => ({ x: 0, y: y - half, w, h: thickness })),
+  ];
 }

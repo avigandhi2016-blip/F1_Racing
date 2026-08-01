@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Apex Grand Prix - 3 and 4 player check</title>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    #report { position: fixed; inset: 0; z-index: 99; overflow: auto;
+              background: #06080c; color: #eef2f6; padding: 18px;
+              font-family: Consolas, monospace; font-size: 13px; white-space: pre-wrap;
+              line-height: 1.7; }
+    .pass { color: #7cf07c; } .fail { color: #ff6b6b; }
+    #report.away { display: none; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="scene" width="640" height="360"></canvas>
+    <canvas id="hud" width="640" height="360"></canvas>
+    <div id="ui"></div>
+  </div>
+  <div id="report">running…</div>
+  <script type="module" src="./multiFlow.js"></script>
+</body>
+</html>

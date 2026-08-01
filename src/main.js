@@ -22,7 +22,7 @@ import { driverName, teamName } from './data/teams.js';
 import * as Screens from './ui/screens.js';
 import { InputManager } from './input.js';
 import {
-  computeViewports, isSideBySide, onViewportChange,
+  computeViewports, isSideBySide, onViewportChange, dividers,
   fitStage, STAGE_W, STAGE_H,
 } from './ui/layout.js';
 import { ProfileStore, ordinal as ordinalOf, PRIZE_COST } from './profiles.js';
@@ -78,9 +78,12 @@ class Game {
     onViewportChange(() => this.resize());
     this.resize();
 
-    // Global toggles.
+    // Global toggles. M mutes - except in a four-player race, where M is player 4's
+    // camera key and muting the game every time they change view would be no use to
+    // anybody.
     window.addEventListener('keydown', (e) => {
       if (e.key === 'm' || e.key === 'M') {
+        if (this.race?.mode === 4) return;
         this.muted = !this.muted;
         this.audio.setMuted(this.muted);
       }
@@ -649,7 +652,7 @@ class Game {
       if (this.input.cameraPressed(i, race.mode)) {
         const view = this.rigs[i].cycleView();
         this.audio.blip(520, 0.06, 0.08);
-        this.hud?.addMessage(`${race.mode === 2 ? `P${i + 1}: ` : ''}${VIEW_LABELS[view]}`, 1.2);
+        this.hud?.addMessage(`${race.mode > 1 ? `P${i + 1}: ` : ''}${VIEW_LABELS[view]}`, 1.2);
       }
     });
 
@@ -816,15 +819,16 @@ class Game {
         race: this.race,
         cameraView: this.rigs[i].view,
         isReplay: this.state === 'replay',
-        label: this.race.mode === 2 && this.state !== 'replay' ? `P${car.playerIndex + 1}` : '',
+        label: this.race.mode > 1 && this.state !== 'replay' ? `P${car.playerIndex + 1}` : '',
       });
     });
 
-    // Split-screen divider, along whichever edge the two panes actually meet.
-    if (vps.length > 1) {
-      ctx.fillStyle = 'rgba(0,0,0,0.85)';
-      if (isSideBySide(vps)) ctx.fillRect(vps[1].x - 2, 0, 4, this.viewH);
-      else ctx.fillRect(0, vps[1].y - 2, this.viewW, 4);
+    // Lines between the panes, worked out from the panes themselves so they cannot
+    // disagree with the layout - one for a two-way split, two for three columns or
+    // four quarters.
+    ctx.fillStyle = 'rgba(0,0,0,0.85)';
+    for (const line of dividers(vps, this.viewW, this.viewH, 2)) {
+      ctx.fillRect(line.x, line.y, line.w, line.h);
     }
 
     if (this.race.phase === PHASE.COUNTDOWN) this.drawStartLights(ctx);

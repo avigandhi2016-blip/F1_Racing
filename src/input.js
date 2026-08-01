@@ -2,16 +2,59 @@
  * Keyboard input (Product Spec section 6).
  *
  * Sampled every frame. The camera key is edge-triggered, so holding it does not
- * cycle through the views. Key assignments are fixed by the spec:
+ * cycle through the views. Key assignments:
  *
  *   1 player          arrow keys + Shift
  *   2 players  P1     W A S D + C
  *              P2     arrow keys + Shift
+ *   3 players  P1     W A S D + C          P2  arrow keys + Shift
+ *              P3     T F G H + B
+ *   4 players  P1     W A S D + C          P2  arrow keys + Shift
+ *              P3     T F G H + B          P4  I J K L + M
+ *
+ * Player 3's keys only do anything in a 3 or 4 player race, and player 4's only in a
+ * 4 player race - there is no car for them to drive otherwise. Players 1 and 2 keep
+ * exactly the keys they have always had.
  *
  * Kept free of any browser or three.js dependency so the mapping can be tested
- * directly, which is where the spec's exact key assignments are verified.
+ * directly, which is where the exact key assignments are verified.
  */
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+/**
+ * Which keys drive which car, by player index.
+ *
+ * Player 3 is on T F G H because that is the left hand's natural home a row up from
+ * WASD, and player 4 on I J K L because it is the same shape for the right hand. The
+ * camera keys sit under the thumb of whichever hand is free.
+ */
+export const PLAYER_KEYS = [
+  { up: 'w', down: 's', left: 'a', right: 'd', camera: 'c' },
+  { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', camera: 'shift' },
+  { up: 't', down: 'g', left: 'f', right: 'h', camera: 'b' },
+  { up: 'i', down: 'k', left: 'j', right: 'l', camera: 'm' },
+];
+
+/** On your own you get the arrow keys, not WASD. */
+const SOLO_KEYS = PLAYER_KEYS[1];
+
+/** The keys for one player in a race of this size, or null if they are not in it. */
+export function keysFor(playerIndex, mode) {
+  if (playerIndex < 0 || playerIndex >= mode) return null;
+  if (mode === 1) return SOLO_KEYS;
+  return PLAYER_KEYS[playerIndex] || null;
+}
+
+/** Human-readable control summary, for the menus. */
+export function controlLabel(playerIndex, mode) {
+  const keys = keysFor(playerIndex, mode);
+  if (!keys) return '';
+  if (keys === SOLO_KEYS) return 'Arrow keys · Shift for camera';
+  const arrows = keys.up.startsWith('Arrow');
+  const drive = arrows ? 'Arrow keys' : `${keys.up}${keys.left}${keys.down}${keys.right}`.toUpperCase();
+  const cam = keys.camera === 'shift' ? 'Shift' : keys.camera.toUpperCase();
+  return `${drive} · ${cam} for camera`;
+}
 
 export class InputManager {
   constructor(target = null) {
@@ -64,9 +107,9 @@ export class InputManager {
 
   endFrame() { this.pressed.clear(); }
 
-  /** True when this player drives with the arrow keys rather than WASD. */
+  /** True when this player drives with the arrow keys rather than letters. */
   usesArrows(playerIndex, mode) {
-    return mode === 1 || playerIndex === 1;
+    return keysFor(playerIndex, mode)?.up === 'ArrowUp';
   }
 
   /**
@@ -83,16 +126,12 @@ export class InputManager {
    * consistent convention they were built and tested with.
    */
   driveInput(playerIndex, mode) {
-    const arrows = this.usesArrows(playerIndex, mode);
-    const up = arrows ? this.held('ArrowUp') : this.held('w');
-    const down = arrows ? this.held('ArrowDown') : this.held('s');
-    const left = arrows ? this.held('ArrowLeft') : this.held('a');
-    const right = arrows ? this.held('ArrowRight') : this.held('d');
-    const keys = {
-      throttle: up ? 1 : 0,
-      brake: down ? 1 : 0,
-      steer: (left ? 1 : 0) - (right ? 1 : 0),
-    };
+    const map = keysFor(playerIndex, mode);
+    const keys = map ? {
+      throttle: this.held(map.up) ? 1 : 0,
+      brake: this.held(map.down) ? 1 : 0,
+      steer: (this.held(map.left) ? 1 : 0) - (this.held(map.right) ? 1 : 0),
+    } : { throttle: 0, brake: 0, steer: 0 };
 
     // On-screen controls drive player 1 and combine with the keyboard, so a phone
     // plugged into a keyboard still works and neither cancels the other out.
@@ -106,8 +145,8 @@ export class InputManager {
   }
 
   cameraPressed(playerIndex, mode) {
-    const key = this.usesArrows(playerIndex, mode) ? this.consume('shift') : this.consume('c');
-    if (key) return true;
+    const map = keysFor(playerIndex, mode);
+    if (map && this.consume(map.camera)) return true;
     return playerIndex === 0 ? !!this.alternate?.cameraPressed() : false;
   }
 }

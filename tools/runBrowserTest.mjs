@@ -29,6 +29,7 @@ const PAGES = {
   mobileFlow: 'tools/mobileFlow.html',
   prizeFlow: 'tools/prizeFlow.html',
   overflow: 'tools/overflow.html',
+  multiFlow: 'tools/multiFlow.html',
   playthrough: 'tools/playthrough.html',
   browserTest: 'tools/browserTest.html',
   persistence: 'tools/persistence.html',

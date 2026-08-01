@@ -16,10 +16,11 @@ import { CameraRig } from '../src/render/cameras.js';
 import { RaceState, PHYSICS_DT } from '../src/race/raceState.js';
 import { AIDriver } from '../src/ai/aiDriver.js';
 import { Hud } from '../src/ui/hud.js';
-import { computeViewports, isSideBySide, fitStage, STAGE_W, STAGE_H } from '../src/ui/layout.js';
+import { computeViewports, dividers, fitStage, STAGE_W, STAGE_H } from '../src/ui/layout.js';
 
 const params = new URLSearchParams(location.search);
 const warm = Number(params.get('warm') ?? 30);
+const players = Math.max(1, Math.min(4, Number(params.get('p') || 2)));
 
 const canvas = document.getElementById('scene');
 const overlay = document.getElementById('hud');
@@ -44,9 +45,10 @@ const scene = new THREE.Scene();
 const env = buildEnvironment(track, scene, renderer);
 buildTrackMeshes(track, scene);
 
+const DRIVERS = ['verstappen', 'leclerc', 'norris', 'russell'];
 const race = new RaceState(track, {
-  mode: 2,
-  players: [{ driverId: 'verstappen' }, { driverId: 'leclerc' }],
+  mode: players,
+  players: DRIVERS.slice(0, players).map((driverId) => ({ driverId })),
   onEvent: () => {},
 });
 const models = race.cars.map((car) => {
@@ -71,12 +73,12 @@ race.cars.forEach((car, i) => {
 });
 
 // The same viewport rectangles the game computes for two players.
-const viewports = computeViewports(2, W, H);
+const viewports = computeViewports(players, W, H);
 
 const hud = new Hud(track);
 const rigs = race.players.map((_, i) => {
   const rig = new CameraRig(viewports[i].w / viewports[i].h);
-  rig.setView(i === 0 ? 'chase' : 'cockpit');
+  rig.setView(['chase', 'cockpit', 'roof', 'bird'][i % 4]);
   rig.blend = 1;
   return rig;
 });
@@ -85,14 +87,16 @@ const rigs = race.players.map((_, i) => {
  * normal state of affairs a minute into a race. It is also the case that exposes a
  * shadow map centred on one player only: everything around the other player falls
  * outside the shadow camera and renders dark. */
-if (params.get('far')) {
+if (params.get('far') && players === 2) {
   const sorted = [...race.cars].sort((a, b) => b.progress - a.progress);
   race.players = [sorted[0], sorted[sorted.length - 1]];
   race.players.forEach((c, i) => { c.isPlayer = true; c.playerIndex = i; });
 }
 
-const gap = Math.abs(race.players[0].vehicle.x - race.players[1].vehicle.x)
-  + Math.abs(race.players[0].vehicle.z - race.players[1].vehicle.z);
+const gap = race.players.length > 1
+  ? Math.abs(race.players[0].vehicle.x - race.players[1].vehicle.x)
+    + Math.abs(race.players[0].vehicle.z - race.players[1].vehicle.z)
+  : 0;
 
 // Whether the sun follows only player 1 (the bug) or each player in turn (the fix).
 const perPlayerSun = params.get('sun') !== 'p1only';
@@ -128,8 +132,7 @@ race.players.forEach((car, i) => {
   });
 });
 ctx.fillStyle = 'rgba(0,0,0,0.85)';
-if (isSideBySide(viewports)) ctx.fillRect(viewports[1].x - 2, 0, 4, H);
-else ctx.fillRect(0, viewports[1].y - 2, W, 4);
+for (const line of dividers(viewports, W, H, 2)) ctx.fillRect(line.x, line.y, line.w, line.h);
 
-document.title = `split ${W}x${H}, panes ${viewports.map((v) => `${v.w}x${v.h}@${v.y}`).join(' ')}`
+document.title = `${players}P split ${W}x${H}, panes ${viewports.map((v) => `${v.w}x${v.h}@${v.y}`).join(' ')}`
   + `, players ${gap.toFixed(0)}m apart, sun ${perPlayerSun ? 'per-player' : 'player1-only'}`;

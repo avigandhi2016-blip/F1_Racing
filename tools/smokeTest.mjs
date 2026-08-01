@@ -162,7 +162,7 @@ const Screens = await import('../src/ui/screens.js');
 const { InputManager } = await import('../src/input.js');
 const { Vehicle, ASSIST_PRESETS, STEERING_LEVELS, playerAssist, DEFAULT_STEERING_LEVEL } =
   await import('../src/physics/vehicle.js');
-const { computeViewports, isSideBySide, fitStage, stageScale, stageSize, STAGE_W, STAGE_H } =
+const { computeViewports, isSideBySide, dividers, fitStage, stageScale, stageSize, STAGE_W, STAGE_H } =
   await import('../src/ui/layout.js');
 const { RACE_LENGTHS } = await import('../src/race/raceState.js');
 const { driveLaps } = await import('./keyboardDriver.mjs');
@@ -519,6 +519,70 @@ check('the game is always 640x360 and scales without stretching', () => {
   return notes.slice(0, 6).join(', ') + `, ... ${windows.length} window sizes`;
 });
 
+/**
+ * Who sits where. The array computeViewports returns is in PLAYER order, so this is
+ * the check that player 4 really does get the top left quarter and not somebody
+ * else's.
+ */
+check('three and four players get the panes they were promised', () => {
+  const W = STAGE_W, H = STAGE_H;
+  const mid = { x: W / 2, y: H / 2 };
+
+  /* --- four quarters --- */
+  const quads = computeViewports(4, W, H);
+  if (quads.length !== 4) throw new Error(`${quads.length} quarters`);
+  const corner = (vp) => `${vp.y < mid.y ? 'top' : 'bottom'} ${vp.x < mid.x ? 'left' : 'right'}`;
+  const wanted = ['top right', 'bottom right', 'bottom left', 'top left'];
+  quads.forEach((vp, i) => {
+    if (corner(vp) !== wanted[i]) {
+      throw new Error(`player ${i + 1} got the ${corner(vp)} quarter, expected ${wanted[i]}`);
+    }
+    // Quarters, so each is half the stage each way, give or take an odd pixel.
+    if (Math.abs(vp.w - W / 2) > 1 || Math.abs(vp.h - H / 2) > 1) {
+      throw new Error(`player ${i + 1}'s quarter is ${vp.w}x${vp.h}`);
+    }
+  });
+
+  /* --- three columns --- */
+  const cols = computeViewports(3, W, H);
+  if (cols.length !== 3) throw new Error(`${cols.length} columns`);
+  const byX = [...cols].sort((a, b) => a.x - b.x);
+  if (byX[0] !== cols[0]) throw new Error('player 1 is not in the left column');
+  if (byX[1] !== cols[2]) throw new Error('player 3 is not in the middle column');
+  if (byX[2] !== cols[1]) throw new Error('player 2 is not in the right column');
+  for (const vp of cols) {
+    if (vp.h !== H) throw new Error('a column is not full height');
+    if (Math.abs(vp.w - W / 3) > 1) throw new Error(`a column is ${vp.w} wide, not a third`);
+  }
+
+  /* --- both tile the stage exactly, with no gap and no overlap --- */
+  for (const [count, panes] of [[3, cols], [4, quads]]) {
+    const area = panes.reduce((sum, p) => sum + p.w * p.h, 0);
+    if (area !== W * H) throw new Error(`${count} panes cover ${area} of ${W * H}`);
+    for (let i = 0; i < panes.length; i++) {
+      const a = panes[i];
+      if (a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H) {
+        throw new Error(`${count}P: a pane leaves the stage`);
+      }
+      for (let j = i + 1; j < panes.length; j++) {
+        const b = panes[j];
+        const over = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x))
+          * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+        if (over > 0) throw new Error(`${count}P: panes ${i} and ${j} overlap by ${over}`);
+      }
+    }
+  }
+
+  // And the dividers land on the joins: one line for two panes, two for three or four.
+  const counts = [1, 2, 3, 4].map((n) => dividers(computeViewports(n, W, H), W, H).length);
+  if (counts.join(',') !== '0,1,2,2') {
+    throw new Error(`dividers per player count: ${counts.join(', ')}`);
+  }
+
+  return `4P quarters ${quads[0].w}x${quads[0].h} each, 3P columns `
+    + `${cols.map((c) => c.w).join('/')} wide, all tiling exactly`;
+});
+
 check('the two panes tile the 640x360 stage exactly', () => {
   const panes = computeViewports(2, STAGE_W, STAGE_H);
   const area = panes.reduce((sum, p) => sum + p.w * p.h, 0);
@@ -551,7 +615,9 @@ check('every HUD element stays inside the stage, split screen and all', () => {
   const panes = [
     ...computeViewports(1, STAGE_W, STAGE_H),
     ...computeViewports(2, STAGE_W, STAGE_H),
-    { x: 0, y: 0, w: STAGE_W, h: 291 },
+    ...computeViewports(3, STAGE_W, STAGE_H),
+    ...computeViewports(4, STAGE_W, STAGE_H),
+    { x: 0, y: 0, w: STAGE_W, h: 291 },   // the box a phone's controls leave
   ];
   const notes = [];
   for (const vp of panes) {
@@ -658,6 +724,75 @@ check('controls match the spec exactly', () => {
   }
 
   return '1P arrows+Shift, 2P: W A S D + C and arrows + Shift, players independent';
+});
+
+/**
+ * Three and four players, and the rule that a set of keys only does anything when
+ * there is a car on the grid for it.
+ */
+check('three and four player controls, each set live only in its own race', () => {
+  const im = new InputManager();
+  const drive = (keys, player, mode) => {
+    for (const k of keys) im.keyDown(k);
+    const out = im.driveInput(player, mode);
+    for (const k of keys) im.keyUp(k);
+    return out;
+  };
+  const dead = (out) => out.throttle === 0 && out.brake === 0 && out.steer === 0;
+
+  // Player 3 on T F G H, in both the races they take part in.
+  let p3left = null;
+  for (const mode of [3, 4]) {
+    const p3up = drive(['t'], 2, mode);
+    const p3down = drive(['g'], 2, mode);
+    p3left = drive(['f'], 2, mode);
+    const p3right = drive(['h'], 2, mode);
+    if (p3up.throttle !== 1) throw new Error(`${mode}P: T did not accelerate player 3`);
+    if (p3down.brake !== 1) throw new Error(`${mode}P: G did not brake player 3`);
+    if (Math.sign(p3left.steer) === Math.sign(p3right.steer) || p3left.steer === 0) {
+      throw new Error(`${mode}P: F and H do not steer opposite ways`);
+    }
+  }
+
+  const p4up = drive(['i'], 3, 4);
+  const p4down = drive(['k'], 3, 4);
+  const p4left = drive(['j'], 3, 4);
+  const p4right = drive(['l'], 3, 4);
+  if (p4up.throttle !== 1) throw new Error('I did not accelerate player 4');
+  if (p4down.brake !== 1) throw new Error('K did not brake player 4');
+  if (Math.sign(p4left.steer) === Math.sign(p4right.steer) || p4left.steer === 0) {
+    throw new Error('J and L do not steer opposite ways');
+  }
+
+  // Steering direction must agree with the keys everyone already knows: F like A,
+  // J like A, H like D, L like D.
+  const a = drive(['a'], 0, 4);
+  if (Math.sign(p3left.steer) !== Math.sign(a.steer)) throw new Error('F steers against A');
+  if (Math.sign(p4left.steer) !== Math.sign(a.steer)) throw new Error('J steers against A');
+
+  // A set of keys with no car behind it must do nothing at all.
+  for (const mode of [1, 2]) {
+    if (!dead(drive(['t', 'f'], 2, mode))) throw new Error(`player 3 drove in a ${mode}P race`);
+  }
+  for (const mode of [1, 2, 3]) {
+    if (!dead(drive(['i', 'j'], 3, mode))) throw new Error(`player 4 drove in a ${mode}P race`);
+  }
+
+  // Camera keys, edge-triggered, one per player.
+  im.keyDown('b');
+  if (!im.cameraPressed(2, 3)) throw new Error('B did not change the camera for player 3');
+  if (im.cameraPressed(2, 3)) throw new Error('B repeated while held');
+  im.keyUp('b');
+  im.keyDown('m');
+  if (!im.cameraPressed(3, 4)) throw new Error('M did not change the camera for player 4');
+  im.keyUp('m');
+
+  // And players 1 and 2 are untouched by any of it.
+  const p1 = drive(['w'], 0, 4);
+  const p2 = drive(['ArrowUp'], 1, 4);
+  if (p1.throttle !== 1 || p2.throttle !== 1) throw new Error('P1/P2 keys changed');
+
+  return 'P3 on T F G H + B, P4 on I J K L + M, each inert outside its own race';
 });
 
 /**
@@ -980,13 +1115,30 @@ check('the second player cannot take the first player\'s profile', () => {
 
 check('title screen builds and responds to Enter', () => {
   const p = Screens.showTitle('desktop');
-  // 1 player, 2 players, and a way back to the device screen.
+  // 1, 2, 3 and 4 players, and a way back to the device screen.
   const cards = uiRoot.countAll((e) => e.classList.contains('mode-card'));
-  if (cards !== 3) throw new Error(`expected 3 mode cards, got ${cards}`);
+  if (cards !== 5) throw new Error(`expected 5 mode cards, got ${cards}`);
   pressKey('Enter');
   return p.then((mode) => {
     if (mode !== 1) throw new Error(`expected mode 1, got ${mode}`);
-  }).then(() => '1 player, 2 players and change device; Enter selects 1 Player');
+  }).then(() => '1 to 4 players plus change device; Enter selects 1 Player');
+});
+
+check('every player count can be chosen from the title screen', () => {
+  const seen = [];
+  // Walk along the row choosing each in turn, the way a player would.
+  for (const want of [1, 2, 3, 4]) {
+    const p = Screens.showTitle('desktop');
+    chooseCard((e) => e.classList.contains('mode-card')
+      && e.children.some((c) => c.textContent === (want === 1 ? '1 Player' : `${want} Players`)));
+    seen.push(p);
+  }
+  return Promise.all(seen).then((modes) => {
+    for (let i = 0; i < modes.length; i++) {
+      if (modes[i] !== i + 1) throw new Error(`card ${i + 1} returned mode ${modes[i]}`);
+    }
+    return `1, 2, 3 and 4 players all selectable`;
+  });
 });
 
 /* ------------------------- device and touch ------------------------- */

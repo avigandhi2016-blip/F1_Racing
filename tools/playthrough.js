@@ -99,8 +99,8 @@ async function chooseCardTitled(cls, title, key = 'ArrowRight') {
     `${cards('device-card')} devices, took Desktop`);
 
   await until(() => cards('mode-card') > 0, 300);
-  // 1 player, 2 players, and a way back to the device screen.
-  log(cards('mode-card') === 3, 'title screen shows both modes',
+  // 1, 2, 3 and 4 players, and a way back to the device screen.
+  log(cards('mode-card') === 5, 'title screen shows every player count',
     `${cards('mode-card')} mode cards`);
 
   // Who's playing. Saved players from previous sessions should be listed here.
@@ -156,11 +156,13 @@ async function chooseCardTitled(cls, title, key = 'ArrowRight') {
   // Measured against the RACE CLOCK, not a frame count. With software WebGL a frame
   // can take a third of a second, so "wait 40 frames" was letting the whole countdown
   // run out and then blaming the game for the car having driven away.
-  const gridProgress = race.players[0].progress;
+  // The odometer, not lap progress: progress jumps by a whole lap the moment a car
+  // crosses the start line, which reads as three kilometres of creep.
+  const gridProgress = race.players[0].distance;
   const countdownAt = race.countdown;
   await until(() => race.countdown < countdownAt - 1.5 || race.phase !== 'countdown', 4000);
   const heldOnGrid = race.phase === 'countdown';
-  const crept = Math.abs(race.players[0].progress - gridProgress);
+  const crept = Math.abs(race.players[0].distance - gridProgress);
   log(heldOnGrid && crept < 2, 'field is held on the grid',
     heldOnGrid ? `moved ${crept.toFixed(2)} m over 1.5 s of the countdown`
       : 'the countdown ran out before the check could finish');
