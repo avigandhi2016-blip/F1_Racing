@@ -13,7 +13,7 @@
  * same path a person's fingers do.
  */
 import '../src/main.js';
-import { computeViewports, STAGE_W, STAGE_H } from '../src/ui/layout.js';
+import { viewportSize } from '../src/ui/layout.js';
 import { PLAYER_KEYS } from '../src/input.js';
 
 const players = Math.max(3, Math.min(4, Number(new URLSearchParams(location.search).get('p') || 4)));
@@ -115,20 +115,24 @@ function key(type, k) {
 
   /* --- everybody is looking where they were told they would be --- */
   const vps = game.computeViewports(players);
+  const view = viewportSize();
   const where = players === 4
     ? ['top right', 'bottom right', 'bottom left', 'top left']
     : ['left', 'right', 'middle'];
+  // Judged on the middle of each pane, which is right whatever odd number of pixels
+  // the window happens to be.
   const corner = (vp) => (players === 4
-    ? `${vp.y < STAGE_H / 2 ? 'top' : 'bottom'} ${vp.x < STAGE_W / 2 ? 'left' : 'right'}`
-    : (vp.x === 0 ? 'left' : (vp.x + vp.w >= STAGE_W ? 'right' : 'middle')));
+    ? `${vp.y + vp.h / 2 < view.h / 2 ? 'top' : 'bottom'} `
+      + `${vp.x + vp.w / 2 < view.w / 2 ? 'left' : 'right'}`
+    : (vp.x === 0 ? 'left' : (vp.x + vp.w >= view.w ? 'right' : 'middle')));
   const seats = vps.map((vp, i) => `P${i + 1} ${corner(vp)}`);
   const seatedRight = vps.every((vp, i) => corner(vp) === where[i]);
   log(seatedRight, 'each player has their own part of the screen', seats.join(', '));
 
   const area = vps.reduce((sum, v) => sum + v.w * v.h, 0);
-  log(area === STAGE_W * STAGE_H && vps.every((v) => v.w > 0 && v.h > 0),
-    'the panes cover the stage exactly',
-    `${vps.map((v) => `${v.w}x${v.h}`).join(', ')} = ${area} of ${STAGE_W * STAGE_H}`);
+  log(area === view.w * view.h && vps.every((v) => v.w > 0 && v.h > 0),
+    'the panes cover the window exactly',
+    `${vps.map((v) => `${v.w}x${v.h}`).join(', ')} = ${area} of ${view.w * view.h}`);
 
   /* --- each set of keys drives its own car and nobody else's --- */
   report.classList.add('away');

@@ -13,24 +13,12 @@
  *
  * Everything is plain DOM over the canvas, and every control reports its state through
  * `read()`, so the game loop treats it exactly like the keyboard.
- *
- * All of it lives inside the 640x360 stage and is sized in stage units, so it scales
- * with the rest of the game. The only place real screen pixels appear is where a
- * pointer event arrives, and those are divided by the stage scale straight away.
  */
-import { stageScale, STAGE_H } from './ui/layout.js';
 
 /** Below this fraction of the stick's radius, the input reads as zero. */
 const DEAD_ZONE = 0.14;
-/**
- * How far the thumb travels for full input, in STAGE pixels.
- *
- * Stage pixels, not real ones: the stage is scaled to fit the screen, so a movement of
- * 39 stage pixels is a bigger real movement on a big screen than on a small one - which
- * is what you want, because the whole picture is bigger too. Real pointer coordinates
- * are divided by the current scale before they get here.
- */
-const RANGE = 39;
+/** How far the thumb travels for a full input, in CSS pixels. */
+const RANGE = 78;
 
 export class TouchControls {
   constructor(root = document.body) {
@@ -142,12 +130,10 @@ export class TouchControls {
     this.originX = e.clientX;
     this.originY = e.clientY;
 
-    // The stick appears where the thumb landed, in stage coordinates.
     const rect = this.zone.getBoundingClientRect();
-    const scale = stageScale() || 1;
     this.stick.hidden = false;
-    this.stick.style.left = `${(e.clientX - rect.left) / scale}px`;
-    this.stick.style.top = `${(e.clientY - rect.top) / scale}px`;
+    this.stick.style.left = `${e.clientX - rect.left}px`;
+    this.stick.style.top = `${e.clientY - rect.top}px`;
     this.knob.style.transform = 'translate(-50%, -50%)';
     this.hint.classList.add('faded');
     this.firstInput();
@@ -156,11 +142,8 @@ export class TouchControls {
 
   stickMove(e) {
     if (e.pointerId !== this.stickPointer) return;
-    // Real pixels moved on glass, converted into stage pixels - otherwise the stick
-    // would feel completely different on a phone and on a big monitor.
-    const scale = stageScale() || 1;
-    const dx = (e.clientX - this.originX) / scale;
-    const dy = (e.clientY - this.originY) / scale;
+    const dx = e.clientX - this.originX;
+    const dy = e.clientY - this.originY;
 
     const nx = clamp(dx / RANGE, -1, 1);
     const ny = clamp(dy / RANGE, -1, 1);
@@ -225,12 +208,10 @@ export class TouchControls {
    */
   controlHeight() {
     if (!this.el || !this.active) return 0;
-    const buttons = this.el.querySelector('.touch-buttons');
-    if (!buttons) return 0;
-    // offsetTop/offsetHeight are in the stage's own units - unlike a bounding rect,
-    // which comes back multiplied by however much the stage is currently scaled.
-    if (!buttons.offsetHeight) return 0;
-    return Math.max(0, STAGE_H - buttons.offsetTop) + 4;
+    const box = this.el.querySelector('.touch-buttons')?.getBoundingClientRect();
+    if (!box || !box.height) return 0;
+    const viewportHeight = window.visualViewport?.height || window.innerHeight;
+    return Math.max(0, viewportHeight - box.top) + 8;
   }
 
   /** Stick and buttons combined, in the same shape the keyboard produces. */

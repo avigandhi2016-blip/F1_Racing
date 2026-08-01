@@ -162,8 +162,7 @@ const Screens = await import('../src/ui/screens.js');
 const { InputManager } = await import('../src/input.js');
 const { Vehicle, ASSIST_PRESETS, STEERING_LEVELS, playerAssist, DEFAULT_STEERING_LEVEL } =
   await import('../src/physics/vehicle.js');
-const { computeViewports, isSideBySide, dividers, fitStage, stageScale, stageSize, STAGE_W, STAGE_H } =
-  await import('../src/ui/layout.js');
+const { computeViewports, isSideBySide, dividers } = await import('../src/ui/layout.js');
 const { RACE_LENGTHS } = await import('../src/race/raceState.js');
 const { driveLaps } = await import('./keyboardDriver.mjs');
 const { ProfileStore, ordinal, PRIZE_COST, PODIUM_POINTS, TITLE_POINTS } =
@@ -462,181 +461,71 @@ check('split-screen panes tile the window exactly', () => {
   return notes.join(', ');
 });
 
-/**
- * The whole game is 640x360 and is scaled to fit. This is the check that it really is
- * fixed: the internal size must never move, the scale must be the same in both
- * directions so nothing is stretched, and the result must always fit on screen.
- */
-check('the game is always 640x360 and scales without stretching', () => {
-  const windows = [
-    [1920, 1080], [1366, 768], [1280, 720],     // exactly 16:9
-    [1440, 900], [1024, 768], [800, 600],       // taller than 16:9
-    [2560, 1080], [1348, 480],                  // wider than 16:9
-    [640, 360], [320, 180],                     // exact size, and smaller
-    [500, 300], [1365, 767],                    // awkward numbers
-  ];
-  const notes = [];
-
-  for (const [w, h] of windows) {
-    const fit = fitStage(null, { w, h });
-
-    // The internal resolution never moves.
-    const stage = stageSize();
-    if (stage.w !== 640 || stage.h !== 360) {
-      throw new Error(`the stage became ${stage.w}x${stage.h}`);
-    }
-
-    // One scale for both axes is what stops it stretching.
-    const aspect = fit.width / fit.height;
-    if (Math.abs(aspect - 640 / 360) > 1e-9) {
-      throw new Error(`${w}x${h}: drawn at ${aspect.toFixed(4)}, not 16:9`);
-    }
-
-    // It has to fit, and it has to be the biggest that fits.
-    if (fit.width > w + 1e-9 || fit.height > h + 1e-9) {
-      throw new Error(`${w}x${h}: overflows at ${fit.width}x${fit.height}`);
-    }
-    const fitsWidth = Math.abs(fit.width - w) < 1e-6;
-    const fitsHeight = Math.abs(fit.height - h) < 1e-6;
-    if (!fitsWidth && !fitsHeight) {
-      throw new Error(`${w}x${h}: only ${fit.width.toFixed(0)}x${fit.height.toFixed(0)} `
-        + '- could have been bigger');
-    }
-
-    // Centred, with the leftover space split evenly.
-    if (fit.left < 0 || fit.top < 0) throw new Error(`${w}x${h}: positioned off screen`);
-    if (Math.abs((w - fit.width) / 2 - fit.left) > 1) throw new Error(`${w}x${h}: not centred`);
-    if (Math.abs((h - fit.height) / 2 - fit.top) > 1) throw new Error(`${w}x${h}: not centred`);
-
-    // A bigger window scales up; a smaller one scales down. Never distorted either way.
-    if (stageScale() !== fit.scale) throw new Error('the reported scale disagrees');
-    notes.push(`${w}x${h} at ${fit.scale.toFixed(2)}x`);
-  }
-
-  // And the scale really is what a mouse position has to be divided by.
-  fitStage(null, { w: 1280, h: 720 });
-  if (Math.abs(stageScale() - 2) > 1e-9) throw new Error('1280x720 should be exactly 2x');
-  return notes.slice(0, 6).join(', ') + `, ... ${windows.length} window sizes`;
-});
-
-/**
- * Who sits where. The array computeViewports returns is in PLAYER order, so this is
- * the check that player 4 really does get the top left quarter and not somebody
- * else's.
- */
 check('three and four players get the panes they were promised', () => {
-  const W = STAGE_W, H = STAGE_H;
-  const mid = { x: W / 2, y: H / 2 };
-
-  /* --- four quarters --- */
-  const quads = computeViewports(4, W, H);
-  if (quads.length !== 4) throw new Error(`${quads.length} quarters`);
-  const corner = (vp) => `${vp.y < mid.y ? 'top' : 'bottom'} ${vp.x < mid.x ? 'left' : 'right'}`;
-  const wanted = ['top right', 'bottom right', 'bottom left', 'top left'];
-  quads.forEach((vp, i) => {
-    if (corner(vp) !== wanted[i]) {
-      throw new Error(`player ${i + 1} got the ${corner(vp)} quarter, expected ${wanted[i]}`);
-    }
-    // Quarters, so each is half the stage each way, give or take an odd pixel.
-    if (Math.abs(vp.w - W / 2) > 1 || Math.abs(vp.h - H / 2) > 1) {
-      throw new Error(`player ${i + 1}'s quarter is ${vp.w}x${vp.h}`);
-    }
-  });
-
-  /* --- three columns --- */
-  const cols = computeViewports(3, W, H);
-  if (cols.length !== 3) throw new Error(`${cols.length} columns`);
-  const byX = [...cols].sort((a, b) => a.x - b.x);
-  if (byX[0] !== cols[0]) throw new Error('player 1 is not in the left column');
-  if (byX[1] !== cols[2]) throw new Error('player 3 is not in the middle column');
-  if (byX[2] !== cols[1]) throw new Error('player 2 is not in the right column');
-  for (const vp of cols) {
-    if (vp.h !== H) throw new Error('a column is not full height');
-    if (Math.abs(vp.w - W / 3) > 1) throw new Error(`a column is ${vp.w} wide, not a third`);
-  }
-
-  /* --- both tile the stage exactly, with no gap and no overlap --- */
-  for (const [count, panes] of [[3, cols], [4, quads]]) {
-    const area = panes.reduce((sum, p) => sum + p.w * p.h, 0);
-    if (area !== W * H) throw new Error(`${count} panes cover ${area} of ${W * H}`);
-    for (let i = 0; i < panes.length; i++) {
-      const a = panes[i];
-      if (a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H) {
-        throw new Error(`${count}P: a pane leaves the stage`);
-      }
-      for (let j = i + 1; j < panes.length; j++) {
-        const b = panes[j];
-        const over = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x))
-          * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-        if (over > 0) throw new Error(`${count}P: panes ${i} and ${j} overlap by ${over}`);
-      }
-    }
-  }
-
-  // And the dividers land on the joins: one line for two panes, two for three or four.
-  const counts = [1, 2, 3, 4].map((n) => dividers(computeViewports(n, W, H), W, H).length);
-  if (counts.join(',') !== '0,1,2,2') {
-    throw new Error(`dividers per player count: ${counts.join(', ')}`);
-  }
-
-  return `4P quarters ${quads[0].w}x${quads[0].h} each, 3P columns `
-    + `${cols.map((c) => c.w).join('/')} wide, all tiling exactly`;
-});
-
-check('the two panes tile the 640x360 stage exactly', () => {
-  const panes = computeViewports(2, STAGE_W, STAGE_H);
-  const area = panes.reduce((sum, p) => sum + p.w * p.h, 0);
-  if (area !== STAGE_W * STAGE_H) {
-    throw new Error(`panes cover ${area} of ${STAGE_W * STAGE_H}`);
-  }
-  if (panes[0].y !== 0 || panes[1].y !== panes[0].h) throw new Error('panes are not stacked');
-  if (isSideBySide(panes)) throw new Error('player 2 should be underneath, not beside');
-  for (const p of panes) {
-    if (p.x + p.w > STAGE_W || p.y + p.h > STAGE_H) throw new Error('a pane leaves the stage');
-  }
-  return `player 1 ${panes[0].w}x${panes[0].h} on top, player 2 ${panes[1].w}x${panes[1].h} below`;
-});
-
-check('every HUD element stays inside the stage, split screen and all', () => {
-  const hud = new Hud(track);
-  const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-  const note = (x, y) => {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    bounds.minX = Math.min(bounds.minX, x); bounds.maxX = Math.max(bounds.maxX, x);
-    bounds.minY = Math.min(bounds.minY, y); bounds.maxY = Math.max(bounds.maxY, y);
-  };
-  const tracking = stubContext2D();
-  for (const m of ['fillText', 'strokeText']) tracking[m] = (t, x, y) => note(x, y);
-  tracking.fillRect = (x, y, w, h) => { note(x, y); note(x + w, y + h); };
-  tracking.arc = (x, y, r) => { note(x - r, y - r); note(x + r, y + r); };
-  tracking.roundRect = (x, y, w, h) => { note(x, y); note(x + w, y + h); };
-
-  // Full screen, the split screen, and the shorter box a phone's controls leave.
-  const panes = [
-    ...computeViewports(1, STAGE_W, STAGE_H),
-    ...computeViewports(2, STAGE_W, STAGE_H),
-    ...computeViewports(3, STAGE_W, STAGE_H),
-    ...computeViewports(4, STAGE_W, STAGE_H),
-    { x: 0, y: 0, w: STAGE_W, h: 291 },   // the box a phone's controls leave
-  ];
+  // A range of windows, including odd numbers, since the panes have to tile whatever
+  // the browser gives us.
   const notes = [];
-  for (const vp of panes) {
-    bounds.minX = bounds.minY = Infinity; bounds.maxX = bounds.maxY = -Infinity;
-    hud.addMessage('Overtake on LEC', 3, { tone: 'good' });
-    hud.addMessage('HAM got past', 3, { tone: 'bad' });
-    hud.draw(tracking, vp, {
-      car: race.players[0], race, cameraView: 'chase', isReplay: false, label: 'P1',
+  for (const [W, H] of [[1920, 1080], [1280, 720], [1365, 767], [800, 600]]) {
+    const mid = { x: W / 2, y: H / 2 };
+
+    /* --- four quarters --- */
+    const quads = computeViewports(4, W, H);
+    if (quads.length !== 4) throw new Error(`${quads.length} quarters`);
+    // Judged on where the middle of the pane is. Using its left edge gets the answer
+    // wrong on an odd width, where the right-hand pane starts a pixel left of centre.
+    const corner = (vp) => `${vp.y + vp.h / 2 < mid.y ? 'top' : 'bottom'} `
+      + `${vp.x + vp.w / 2 < mid.x ? 'left' : 'right'}`;
+    const wanted = ['top right', 'bottom right', 'bottom left', 'top left'];
+    quads.forEach((vp, i) => {
+      if (corner(vp) !== wanted[i]) {
+        throw new Error(`player ${i + 1} got the ${corner(vp)} quarter, expected ${wanted[i]}`);
+      }
+      // Quarters, so each is half the window each way, give or take an odd pixel.
+      if (Math.abs(vp.w - W / 2) > 1 || Math.abs(vp.h - H / 2) > 1) {
+        throw new Error(`player ${i + 1}'s quarter is ${vp.w}x${vp.h}`);
+      }
     });
-    const slack = 2;
-    if (bounds.minX < -slack || bounds.minY < -slack
-        || bounds.maxX > vp.w + slack || bounds.maxY > vp.h + slack) {
-      throw new Error(`pane ${vp.w}x${vp.h}: HUD spans `
-        + `${bounds.minX.toFixed(0)}..${bounds.maxX.toFixed(0)} x `
-        + `${bounds.minY.toFixed(0)}..${bounds.maxY.toFixed(0)}`);
+
+    /* --- three columns --- */
+    const cols = computeViewports(3, W, H);
+    if (cols.length !== 3) throw new Error(`${cols.length} columns`);
+    const byX = [...cols].sort((a, b) => a.x - b.x);
+    if (byX[0] !== cols[0]) throw new Error('player 1 is not in the left column');
+    if (byX[1] !== cols[2]) throw new Error('player 3 is not in the middle column');
+    if (byX[2] !== cols[1]) throw new Error('player 2 is not in the right column');
+    for (const vp of cols) {
+      if (vp.h !== H) throw new Error('a column is not full height');
+      if (Math.abs(vp.w - W / 3) > 1) throw new Error(`a column is ${vp.w} wide, not a third`);
     }
-    notes.push(`${vp.w}x${vp.h} ok`);
+
+    /* --- both tile the window exactly, with no gap and no overlap --- */
+    for (const [count, panes] of [[3, cols], [4, quads]]) {
+      const area = panes.reduce((sum, p) => sum + p.w * p.h, 0);
+      if (area !== W * H) throw new Error(`${count} panes cover ${area} of ${W * H}`);
+      for (let i = 0; i < panes.length; i++) {
+        const a = panes[i];
+        if (a.x < 0 || a.y < 0 || a.x + a.w > W || a.y + a.h > H) {
+          throw new Error(`${count}P: a pane leaves the window`);
+        }
+        for (let j = i + 1; j < panes.length; j++) {
+          const b = panes[j];
+          const over = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x))
+            * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+          if (over > 0) throw new Error(`${count}P: panes ${i} and ${j} overlap by ${over}`);
+        }
+      }
+    }
+
+    // And the dividers land on the joins: one line for two panes, two for three or four.
+    const counts = [1, 2, 3, 4].map((n) => dividers(computeViewports(n, W, H), W, H).length);
+    if (counts.join(',') !== '0,1,2,2') {
+      throw new Error(`dividers per player count: ${counts.join(', ')}`);
+    }
+
+  notes.push(`${W}x${H}: quarters ${quads[0].w}x${quads[0].h}, `
+    + `columns ${cols.map((c) => c.w).join('/')}`);
   }
-  return notes.join(', ');
+  return notes.join(' · ');
 });
 
 check('every HUD element stays inside its pane', () => {

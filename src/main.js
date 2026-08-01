@@ -22,8 +22,7 @@ import { driverName, teamName } from './data/teams.js';
 import * as Screens from './ui/screens.js';
 import { InputManager } from './input.js';
 import {
-  computeViewports, isSideBySide, onViewportChange, dividers,
-  fitStage, STAGE_W, STAGE_H,
+  computeViewports, isSideBySide, viewportSize, onViewportChange, dividers,
 } from './ui/layout.js';
 import { ProfileStore, ordinal as ordinalOf, PRIZE_COST } from './profiles.js';
 import { Championship, roundFromRace } from './championship.js';
@@ -45,10 +44,7 @@ class Game {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    // 1, deliberately. The render target is exactly 640x360 pixels and the browser
-    // scales that up - drawing more pixels than that and letting them be squeezed back
-    // down would cost frame rate for nothing.
-    this.renderer.setPixelRatio(1);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -64,9 +60,7 @@ class Game {
 
     // 'desktop' or 'mobile', chosen on the first screen.
     this.device = null;
-    // Inside the stage, so the controls are laid out in 640x360 units and scaled with
-    // everything else rather than floating over the top at real pixel sizes.
-    this.touch = new TouchControls(document.getElementById('stage') || document.body);
+    this.touch = new TouchControls(document.body);
     this.touch.onFirstInput = () => this.audio.start();
 
     this.clock = new THREE.Clock();
@@ -93,32 +87,27 @@ class Game {
     requestAnimationFrame(this.loop);
   }
 
-  /**
-   * Fits the 640x360 stage to the window.
-   *
-   * Nothing inside the game is resized - the render target, the HUD canvas and every
-   * menu stay exactly 640x360 for ever. All that changes is how big that box is drawn,
-   * which is a CSS transform the browser handles on the GPU. That is what keeps the
-   * aspect ratio exact and stops anything being stretched or cut off.
-   */
   resize() {
-    const stage = document.getElementById('stage');
-    const fit = fitStage(stage);
-    this.stageFit = fit;
-
-    // The internal resolution. Locked, and never derived from the window.
-    this.viewW = STAGE_W;
-    this.viewH = STAGE_H;
-    this.renderer.setSize(STAGE_W, STAGE_H, false);
-    this.overlay.width = STAGE_W;
-    this.overlay.height = STAGE_H;
-    this.overlayScale = 1;
+    const { w, h } = viewportSize();
+    this.viewW = w; this.viewH = h;
+    this.renderer.setSize(w, h, false);
+    // Pin BOTH canvases to the genuinely visible area. Left to the stylesheet they
+    // stretch to the layout viewport, which can be taller than what is on screen -
+    // and in a stacked split screen every lost pixel comes off player 2's half.
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
+    this.overlay.width = Math.floor(w * Math.min(window.devicePixelRatio, 2));
+    this.overlay.height = Math.floor(h * Math.min(window.devicePixelRatio, 2));
+    this.overlay.style.width = w + 'px';
+    this.overlay.style.height = h + 'px';
+    this.overlayScale = this.overlay.width / w;
     this.viewports = null;
   }
 
-  /** Viewport rectangles in stage pixels, top-left origin (spec section 5). */
+  /** Viewport rectangles in CSS pixels, top-left origin (spec section 5). */
   computeViewports(count) {
-    return computeViewports(count, STAGE_W, STAGE_H);
+    const { w, h } = viewportSize();
+    return computeViewports(count, w, h);
   }
 
   /* ------------------------- screen flow -------------------------- */

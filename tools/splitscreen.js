@@ -16,7 +16,7 @@ import { CameraRig } from '../src/render/cameras.js';
 import { RaceState, PHYSICS_DT } from '../src/race/raceState.js';
 import { AIDriver } from '../src/ai/aiDriver.js';
 import { Hud } from '../src/ui/hud.js';
-import { computeViewports, dividers, fitStage, STAGE_W, STAGE_H } from '../src/ui/layout.js';
+import { computeViewports, dividers } from '../src/ui/layout.js';
 
 const params = new URLSearchParams(location.search);
 const warm = Number(params.get('warm') ?? 30);
@@ -27,18 +27,17 @@ const overlay = document.getElementById('hud');
 const ctx = overlay.getContext('2d');
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(1);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-// The fixed 640x360 stage, scaled to the window - exactly as the game does it.
-const stage = document.getElementById('stage');
-fitStage(stage);
-window.addEventListener('resize', () => fitStage(stage));
-const W = STAGE_W, H = STAGE_H;
+const W = window.innerWidth, H = window.innerHeight;
 renderer.setSize(W, H, false);
-overlay.width = W;
-overlay.height = H;
+const dpr = Math.min(window.devicePixelRatio, 2);
+overlay.width = Math.floor(W * dpr);
+overlay.height = Math.floor(H * dpr);
+overlay.style.width = W + 'px';
+overlay.style.height = H + 'px';
 
 const track = new Track(findTrack(params.get('t') || TRACKS[0].id));
 const scene = new THREE.Scene();

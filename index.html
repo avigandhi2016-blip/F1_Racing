@@ -13,21 +13,14 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <!--
-    Everything lives inside the stage, which is always exactly 640x360 and is scaled
-    as one piece to fit the window. Anything outside it (the rotate hint below) covers
-    the whole window instead.
-  -->
-  <div id="stage">
-    <!-- 3D view -->
-    <canvas id="scene" width="640" height="360"></canvas>
-    <!-- HUD is drawn to its own 2D canvas laid over the top -->
-    <canvas id="hud" width="640" height="360"></canvas>
-    <!-- Menus and results are plain DOM -->
-    <div id="ui"></div>
+  <!-- 3D view -->
+  <canvas id="scene"></canvas>
+  <!-- HUD is drawn to its own 2D canvas laid over the top -->
+  <canvas id="hud"></canvas>
+  <!-- Menus and results are plain DOM -->
+  <div id="ui"></div>
 
-    <div id="corner-help">M mutes the sound</div>
-  </div>
+  <div id="corner-help">M mutes the sound</div>
 
   <!-- Only ever seen in mobile mode, and only while the phone is upright. -->
   <div class="rotate-hint">

@@ -6,11 +6,9 @@
   <link rel="stylesheet" href="../styles.css">
 </head>
 <body>
-  <div id="stage">
-    <canvas id="scene" width="640" height="360"></canvas>
-    <canvas id="hud" width="640" height="360"></canvas>
-    <div id="ui"></div>
-  </div>
+  <canvas id="scene"></canvas>
+  <canvas id="hud"></canvas>
+  <div id="ui"></div>
   <script type="module">
     // Renders one menu screen on its own, for checking layout.
     //   ?screen=driver | title | track | profiles | profiles-empty | profiles-blocked
@@ -21,13 +19,6 @@
     import { ProfileStore } from '../src/profiles.js';
     import { Championship } from '../src/championship.js';
     import { allEntries } from '../src/data/teams.js';
-    import { fitStage, onViewportChange } from '../src/ui/layout.js';
-
-    // Scale the 640x360 stage to the window, exactly as the game does, so what this
-    // shows is what a player sees.
-    const stage = document.getElementById('stage');
-    fitStage(stage);
-    onViewportChange(() => fitStage(stage));
 
     const which = new URLSearchParams(location.search).get('screen') || 'driver';
 

@@ -19,38 +19,15 @@ html, body {
   padding: 0;
   height: 100%;
   overflow: hidden;
-  /* Black around the stage, like the bars either side of a widescreen film. */
-  background: #000000;
+  background: var(--bg);
   color: var(--text);
   font-family: var(--font);
   -webkit-font-smoothing: antialiased;
 }
 
-/*
- * THE STAGE. Always exactly 640x360, whatever the window is.
- *
- * src/ui/layout.js sets the size, the offset and the scale; the transform does the
- * rest. Because it scales as one piece, every child can be positioned in plain
- * 640x360 pixels and will land in the right place on any screen - no vh, no vw, no
- * percentages of the window, nothing that changes shape underneath the game.
- */
-#stage {
-  position: fixed;
-  left: 0;
-  top: 0;
-  width: 640px;
-  height: 360px;
-  transform-origin: 0 0;
-  overflow: hidden;
-  background: var(--bg);
-}
-
 #scene, #hud {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 640px;
-  height: 360px;
+  position: fixed;
+  inset: 0;
   display: block;
 }
 #hud { pointer-events: none; }
@@ -58,11 +35,11 @@ html, body {
 /* Sits top-centre, not bottom-right: the bottom right of the screen is player 2's
    speedometer in a split screen, and this would sit on top of it. */
 #corner-help {
-  position: absolute;
+  position: fixed;
   left: 50%;
-  top: 2px;
+  top: 4px;
   transform: translateX(-50%);
-  font-size: 8px;
+  font-size: 11px;
   color: rgba(255, 255, 255, 0.25);
   pointer-events: none;
   z-index: 5;
@@ -79,71 +56,45 @@ html, body {
 /* ----------------------------- shell ------------------------------ */
 
 #ui {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 10;
-  overflow: hidden;
-  background:
-    radial-gradient(560px 320px at 50% -10%, rgba(70, 110, 160, 0.30), transparent 70%),
-    linear-gradient(180deg, #0b1017 0%, #070a0e 100%);
-}
-/*
- * The one part of a screen that may scroll: a long list, inside a fixed frame, with
- * the heading and the buttons staying where they are. Nine circuits or twenty-one
- * championship rows cannot fit in 360 pixels at a readable size, and this is how they
- * are reached without anything being pushed off the stage.
- */
-.scroll-area {
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: none;
-}
-.scroll-area::-webkit-scrollbar { display: none; }
-/* A hint that there is more below, which fades in only when there is. */
-.scroll-shade {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 22px;
-  background: linear-gradient(180deg, transparent, rgba(7, 10, 14, 0.9));
-  pointer-events: none;
+  background:
+    radial-gradient(1200px 700px at 50% -10%, rgba(70, 110, 160, 0.30), transparent 70%),
+    linear-gradient(180deg, #0b1017 0%, #070a0e 100%);
 }
 #ui.hidden { display: none; }
 
 .screen {
-  height: 100%;
-  padding: 7px 12px 8px;
+  min-height: 100%;
+  padding: clamp(20px, 3.5vh, 46px) clamp(18px, 4vw, 64px) 40px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: clamp(16px, 2.4vh, 30px);
 }
 
 .screen-header { text-align: center; }
 .screen-header h1 {
   margin: 0;
-  font-size: 15px;
+  font-size: clamp(26px, 4.4vh, 46px);
   font-weight: 800;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.5px;
 }
 .subtitle {
-  margin: 4px 0 0;
+  margin: 8px 0 0;
   color: var(--muted);
-  font-size: 10px;
-  line-height: 1.4;
+  font-size: clamp(13px, 1.7vh, 16px);
 }
 
 .hint {
   margin-top: auto;
-  padding-top: 4px;
+  padding-top: 12px;
   color: rgba(255, 255, 255, 0.4);
-  font-size: 8px;
-  letter-spacing: 0.3px;
-  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.4px;
 }
 
 /* ----------------------------- cards ------------------------------ */
@@ -151,22 +102,22 @@ html, body {
 .card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 9px 11px;
+  border-radius: 12px;
+  padding: 18px 20px;
   transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
   cursor: pointer;
 }
 .card.focused {
   border-color: var(--accent);
   background: var(--panel-2);
-  transform: translateY(-2px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 211, 77, 0.5) inset;
+  transform: translateY(-3px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 211, 77, 0.5) inset;
 }
-.card-title { font-size: 13px; font-weight: 700; }
-.card-desc { margin-top: 3px; color: var(--muted); font-size: 9.5px; line-height: 1.4; }
+.card-title { font-size: 20px; font-weight: 700; }
+.card-desc { margin-top: 6px; color: var(--muted); font-size: 14px; line-height: 1.45; }
 .card-keys {
-  margin-top: 5px;
-  font-size: 8.5px;
+  margin-top: 10px;
+  font-size: 12px;
   color: rgba(255, 255, 255, 0.45);
   letter-spacing: 0.3px;
 }
@@ -177,72 +128,75 @@ html, body {
 
 .brand { text-align: center; line-height: 0.9; }
 .brand-mark {
-  font-size: 52px;
+  font-size: clamp(52px, 12vh, 128px);
   font-weight: 900;
-  letter-spacing: 4px;
+  letter-spacing: 6px;
   background: linear-gradient(180deg, #ffffff 20%, #7fa6c8 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 .brand-sub {
-  font-size: 15px;
+  font-size: clamp(16px, 2.8vh, 30px);
   font-weight: 700;
-  letter-spacing: 7px;
+  letter-spacing: 12px;
   color: var(--accent);
-  margin-top: 2px;
+  margin-top: 6px;
 }
-.tagline { color: var(--muted); font-size: 9.5px; margin: 0; }
+.tagline { color: var(--muted); font-size: clamp(13px, 1.8vh, 16px); margin: 0; }
 
 .mode-grid {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 2), minmax(120px, 196px));
-  gap: 8px;
+  grid-template-columns: repeat(var(--cols, 2), minmax(210px, 320px));
+  gap: 18px;
   justify-content: center;
 }
 /* "Change device" is a way back, not a headline choice. */
 .quiet-card { opacity: 0.75; }
 .quiet-card.focused { opacity: 1; }
 
-
+@media (max-width: 860px) {
+  .mode-grid { grid-template-columns: minmax(210px, 460px); }
+}
 
 /* ---------------------- who's playing ------------------------------ */
 
 .profile-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 196px));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 300px));
+  gap: 16px;
   justify-content: center;
   width: 100%;
+  max-width: 1000px;
 }
 
-.profile-card { position: relative; min-height: 84px; }
+.profile-card { position: relative; min-height: 150px; }
 .profile-card.taken { opacity: 0.4; }
 .profile-name {
-  font-size: 13px;
+  font-size: 22px;
   font-weight: 800;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.3px;
   word-break: break-word;
 }
 
 .profile-stats {
   display: grid;
   grid-auto-flow: column;
-  gap: 6px;
-  margin: 6px 0 4px;
+  gap: 14px;
+  margin: 12px 0 8px;
 }
 .profile-stat { text-align: center; }
 .profile-stat-value {
   display: block;
-  font-size: 14px;
+  font-size: 24px;
   font-weight: 800;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 .profile-stat-label {
   display: block;
-  font-size: 7px;
-  letter-spacing: 0.4px;
+  font-size: 10px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: var(--muted);
 }
@@ -252,13 +206,13 @@ html, body {
 .add-card.adding .name-entry { display: block; }
 .name-input {
   width: 100%;
-  padding: 5px 7px;
-  border-radius: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
   border: 1px solid var(--accent);
   background: rgba(0, 0, 0, 0.45);
   color: var(--text);
   font: inherit;
-  font-size: 11px;
+  font-size: 15px;
 }
 .name-input:focus { outline: 2px solid rgba(255, 211, 77, 0.5); }
 
@@ -271,9 +225,9 @@ html, body {
   padding-top: 6px;
   border-top: 1px solid var(--line);
 }
-.best-lap-who { font-size: 8px; color: var(--muted); letter-spacing: 0.3px; }
+.best-lap-who { font-size: 11px; color: var(--muted); letter-spacing: 0.4px; }
 .best-lap-time {
-  font-size: 10px;
+  font-size: 14px;
   font-weight: 700;
   color: #8ef08e;
   font-variant-numeric: tabular-nums;
@@ -283,61 +237,62 @@ html, body {
 .player-reports {
   display: grid;
   grid-auto-flow: column;
-  gap: 8px;
+  gap: 14px;
   justify-content: center;
   width: 100%;
 }
 .player-report {
-  min-width: 150px;
-  padding: 6px 9px;
+  min-width: 260px;
+  padding: 12px 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--panel);
   text-align: center;
 }
 .player-report.pb { border-color: #8ef08e; background: rgba(142, 240, 142, 0.10); }
-.report-name { font-weight: 700; font-size: 11px; }
+.report-name { font-weight: 700; font-size: 15px; }
 .report-line {
   display: flex;
-  gap: 7px;
+  gap: 12px;
   justify-content: center;
   align-items: baseline;
-  margin: 3px 0 2px;
+  margin: 6px 0 4px;
 }
-.report-pos { font-size: 17px; font-weight: 800; color: var(--accent); }
-.report-lap { font-size: 13px; font-variant-numeric: tabular-nums; }
-.report-note { font-size: 8.5px; color: var(--muted); line-height: 1.35; }
+.report-pos { font-size: 28px; font-weight: 800; color: var(--accent); }
+.report-lap { font-size: 20px; font-variant-numeric: tabular-nums; }
+.report-note { font-size: 12px; color: var(--muted); }
 .player-report.pb .report-note { color: #8ef08e; }
-.report-career { margin-top: 3px; font-size: 7.5px; color: rgba(255, 255, 255, 0.45); }
+.report-career { margin-top: 6px; font-size: 11px; color: rgba(255, 255, 255, 0.45); }
 
 /* --------------------- in-screen settings -------------------------- */
 
 .setting-block {
   width: 100%;
+  max-width: 1100px;
   background: rgba(0, 0, 0, 0.28);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 5px 7px 6px;
+  border-radius: 12px;
+  padding: 12px 16px 14px;
 }
 .setting-head {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 4px;
+  margin-bottom: 10px;
 }
-.setting-title { font-weight: 700; font-size: 10px; letter-spacing: 0.2px; }
-.setting-note { color: var(--muted); font-size: 8px; }
+.setting-title { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
+.setting-note { color: var(--muted); font-size: 12px; }
 
 .setting-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
 }
 .setting-option {
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 4px 6px;
+  border-radius: 9px;
+  padding: 8px 10px;
   background: rgba(0, 0, 0, 0.25);
   cursor: pointer;
   text-align: center;
@@ -356,60 +311,51 @@ html, body {
   content: '✓ ';
   color: var(--accent);
 }
-.setting-option-name { font-weight: 700; font-size: 10px; line-height: 1.15; }
-.setting-option-blurb {
-  margin-top: 1px;
-  color: var(--muted);
-  font-size: 7px;
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.setting-option-name { font-weight: 700; font-size: 14px; }
+.setting-option-blurb { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.35; }
 
 /* ------------------------ team / driver ---------------------------- */
 
 .team-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
-  gap: 5px;
-  align-content: start;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
   width: 100%;
+  max-width: 1500px;
 }
 
 .team-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--team, #888);
-  border-radius: 8px;
-  padding: 3px 5px;
+  border-left: 4px solid var(--team, #888);
+  border-radius: 12px;
+  padding: 12px 14px;
 }
 .team-card .badge {
-  width: 18px; height: 18px;
-  border-radius: 4px;
+  width: 34px; height: 34px;
+  border-radius: 7px;
   vertical-align: middle;
 }
 .team-name {
   display: inline-block;
-  margin-left: 5px;
+  margin-left: 10px;
   font-weight: 700;
-  font-size: 10px;
-  line-height: 1.1;
+  font-size: 16px;
   vertical-align: middle;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.3px;
 }
 
-.driver-row { display: grid; gap: 2px; margin-top: 3px; }
+.driver-row { display: grid; gap: 8px; margin-top: 10px; }
 
 .driver-card {
   position: relative;
   display: grid;
-  grid-template-columns: 22px 1fr;
-  gap: 5px;
+  grid-template-columns: 52px 1fr;
+  gap: 10px;
   align-items: center;
-  padding: 2px 3px;
+  padding: 8px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 9px;
   background: rgba(0, 0, 0, 0.25);
   cursor: pointer;
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
@@ -417,45 +363,27 @@ html, body {
 .driver-card.focused {
   border-color: var(--accent);
   background: rgba(255, 211, 77, 0.10);
-  transform: translateX(2px);
+  transform: translateX(3px);
 }
 .driver-card.taken { opacity: 0.35; cursor: not-allowed; }
 .taken-flag {
   position: absolute;
-  right: 5px; top: 50%;
+  right: 10px; top: 50%;
   transform: translateY(-50%);
-  font-size: 7px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.5px;
+  letter-spacing: 1px;
   color: #ff6b6b;
 }
-.portrait { width: 22px; height: 22px; border-radius: 4px; display: block; }
-/*
- * Line heights are set explicitly all through the driver card. Left to the default,
- * seven separate lines of text each carried about half their own height in leading,
- * and the seven team cards stopped fitting in the 360 the stage has.
- */
-.driver-name { font-weight: 700; font-size: 9.5px; line-height: 1.15; }
-.driver-num { font-size: 7.5px; color: var(--muted); line-height: 1.15; }
+.portrait { width: 52px; height: 52px; border-radius: 7px; display: block; }
+.driver-name { font-weight: 700; font-size: 14px; }
+.driver-num { font-size: 11px; color: var(--muted); }
 
-/*
- * Pace and Consistency sit SIDE BY SIDE with the label above the bar, not stacked in
- * two rows. Stacked, the seven team cards needed about 370 of the stage's 360 and the
- * bottom row was clipped; side by side they need half the height and everything fits
- * with room to spare.
- */
-.stat-bars { margin-top: 2px; display: grid; grid-auto-flow: column; gap: 6px; }
-.stat-row { display: block; }
-.stat-label {
-  display: block;
-  font-size: 6.5px;
-  color: var(--muted);
-  letter-spacing: 0.2px;
-  line-height: 1.15;
-}
+.stat-bars { margin-top: 5px; display: grid; gap: 3px; }
+.stat-row { display: grid; grid-template-columns: 82px 1fr; align-items: center; gap: 7px; }
+.stat-label { font-size: 10px; color: var(--muted); letter-spacing: 0.4px; }
 .stat-track {
-  display: block;
-  height: 3px;
+  height: 4px;
   background: rgba(255, 255, 255, 0.14);
   border-radius: 3px;
   overflow: hidden;
@@ -466,44 +394,35 @@ html, body {
 
 .track-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 330px));
+  gap: 16px;
   justify-content: center;
   width: 100%;
+  max-width: 1200px;
 }
 .track-card { display: flex; flex-direction: column; }
-/* Clamped: at this width the full note ran to five lines and dwarfed the card. */
-.track-card .card-desc {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.track-top { display: flex; align-items: center; gap: 6px; }
+.track-top { display: flex; align-items: center; gap: 12px; }
 .track-index {
-  width: 20px; height: 20px;
+  width: 34px; height: 34px;
   display: grid; place-items: center;
-  border-radius: 5px;
+  border-radius: 8px;
   background: rgba(255, 211, 77, 0.16);
   color: var(--accent);
   font-weight: 800;
-  font-size: 10px;
 }
-.track-card .card-title { font-size: 11px; line-height: 1.15; overflow-wrap: anywhere; }
-.track-country { font-size: 8px; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; }
+.track-country { font-size: 12px; color: var(--muted); letter-spacing: 1px; text-transform: uppercase; }
 .track-thumb {
   width: 100%;
-  height: 34px;
-  object-fit: contain;
-  margin: 3px 0 1px;
+  height: auto;
+  margin: 12px 0 4px;
   background: rgba(0, 0, 0, 0.28);
   border-radius: 8px;
 }
-.difficulty { display: flex; align-items: center; gap: 5px; margin-top: 3px; }
-.diff-label { font-size: 7.5px; color: var(--muted); letter-spacing: 0.3px; }
-.pips { display: inline-flex; gap: 1px; }
+.difficulty { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.diff-label { font-size: 11px; color: var(--muted); letter-spacing: 0.5px; }
+.pips { display: inline-flex; gap: 3px; }
 .pip {
-  width: 4px; height: 3px;
+  width: 12px; height: 5px;
   border-radius: 2px;
   background: rgba(255, 255, 255, 0.16);
 }
@@ -525,6 +444,7 @@ html, body {
 
 .results-table {
   width: 100%;
+  max-width: 1250px;
   border: 1px solid var(--line);
   border-radius: 12px;
   overflow: hidden;
@@ -533,31 +453,31 @@ html, body {
 
 .results-row {
   display: grid;
-  grid-template-columns: 26px minmax(96px, 1.4fr) 1fr 54px 54px 50px 50px 40px 32px;
+  grid-template-columns: 56px minmax(190px, 1.4fr) 1fr 108px 108px 104px 104px 88px 72px;
   align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
+  gap: 8px;
+  padding: 7px 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
-  border-left: 3px solid var(--team, transparent);
-  font-size: 8px;
+  border-left: 4px solid var(--team, transparent);
+  font-size: 14px;
 }
 .results-row.head {
   border-top: none;
   border-left-color: transparent;
   background: rgba(0, 0, 0, 0.35);
-  font-size: 6.5px;
-  letter-spacing: 0.4px;
+  font-size: 11px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: var(--muted);
-  padding: 4px 7px;
+  padding: 10px 14px;
 }
 .results-row.player { background: rgba(255, 211, 77, 0.10); }
 
-.c-pos { font-weight: 800; font-size: 10px; }
-.c-driver { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.row-portrait { width: 16px; height: 16px; border-radius: 3px; flex: none; }
+.c-pos { font-weight: 800; font-size: 18px; }
+.c-driver { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.row-portrait { width: 34px; height: 34px; border-radius: 6px; flex: none; }
 .row-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-sub { font-size: 6px; color: var(--muted); letter-spacing: 0.3px; }
+.row-sub { font-size: 10px; color: var(--muted); letter-spacing: 0.6px; }
 .c-team { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c-time, .c-lap, .c-avg, .c-top { font-variant-numeric: tabular-nums; }
 .c-ot, .c-spin { text-align: center; font-variant-numeric: tabular-nums; }
@@ -565,37 +485,41 @@ html, body {
 
 /* Points column, only present during a championship. */
 .results-table.scoring .results-row {
-  grid-template-columns: 26px minmax(88px, 1.3fr) 1fr 52px 52px 46px 46px 36px 30px 34px;
+  grid-template-columns: 56px minmax(180px, 1.3fr) 1fr 104px 104px 100px 100px 84px 68px 74px;
 }
 .c-pts { text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
-.c-pts.scored { color: var(--accent); font-weight: 800; font-size: 9px; }
+.c-pts.scored { color: var(--accent); font-weight: 800; font-size: 16px; }
 
 .actions {
   display: grid;
   grid-auto-flow: column;
-  gap: 7px;
+  gap: 14px;
   justify-content: center;
 }
-.action-card { min-width: 118px; text-align: center; }
-.wide-action { min-width: 200px; }
+.action-card { min-width: 210px; text-align: center; }
+.wide-action { min-width: 340px; }
 
 /* -------------------------- championship ---------------------------- */
 
 /* One column per choice, set by the screen, so the arrow keys line up with it. */
 .event-grid {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 2), minmax(120px, 200px));
-  gap: 7px;
+  grid-template-columns: repeat(var(--cols, 2), minmax(230px, 330px));
+  gap: 18px;
   justify-content: center;
 }
-.event-card { min-height: 96px; }
+.event-card { min-height: 170px; }
+@media (max-width: 860px) {
+  .event-grid { grid-template-columns: minmax(230px, 420px); }
+}
 
 /* The nine-race calendar on the season setup screen. */
 .calendar {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
   width: 100%;
+  max-width: 1100px;
 }
 .calendar-item {
   display: flex;
@@ -622,71 +546,71 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.calendar-country { font-size: 7px; color: var(--muted); }
+.calendar-country { font-size: 11px; color: var(--muted); }
 
 .standings-screen { justify-content: flex-start; }
 
 .standings-table {
   width: 100%;
+  max-width: 900px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
   overflow: hidden;
   background: var(--panel);
 }
 .standings-head { background: rgba(0, 0, 0, 0.35); }
 .standings-title {
-  padding: 4px 7px 1px;
-  font-size: 8px;
+  padding: 9px 14px 2px;
+  font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.6px;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
   color: var(--accent);
 }
 .standings-row {
   display: grid;
-  grid-template-columns: 22px minmax(84px, 1.5fr) 1fr 46px;
+  grid-template-columns: 46px minmax(160px, 1.5fr) 1fr 92px;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
+  gap: 8px;
+  padding: 6px 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
-  border-left: 3px solid var(--team, transparent);
-  font-size: 8px;
-  line-height: 1.2;
+  border-left: 4px solid var(--team, transparent);
+  font-size: 14px;
 }
 .standings-row.head {
   border-top: none;
   border-left-color: transparent;
-  padding-bottom: 4px;
-  font-size: 6.5px;
-  letter-spacing: 0.4px;
+  padding-bottom: 9px;
+  font-size: 10px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: var(--muted);
 }
 .standings-row.player { background: rgba(255, 211, 77, 0.10); }
 .standings-row.champion { background: rgba(255, 211, 77, 0.18); }
 
-.s-pos { font-weight: 800; font-size: 9px; }
-.s-name { display: flex; align-items: center; gap: 5px; font-weight: 700; min-width: 0; }
+.s-pos { font-weight: 800; font-size: 17px; }
+.s-name { display: flex; align-items: center; gap: 9px; font-weight: 700; min-width: 0; }
 .s-name > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-badge { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.row-badge { width: 26px; height: 26px; border-radius: 5px; flex: none; }
 .s-sub {
-  font-size: 7px;
+  font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .s-pts { text-align: right; font-variant-numeric: tabular-nums; }
-.s-total { font-weight: 800; font-size: 9px; }
-.s-gain { margin-left: 4px; font-size: 7.5px; font-weight: 700; color: #8ef08e; }
+.s-total { font-weight: 800; font-size: 17px; }
+.s-gain { margin-left: 7px; font-size: 12px; font-weight: 700; color: #8ef08e; }
 
 .decided-note {
-  padding: 3px 8px;
+  padding: 8px 16px;
   border: 1px solid rgba(255, 211, 77, 0.45);
-  border-radius: 6px;
+  border-radius: 10px;
   background: rgba(255, 211, 77, 0.10);
   color: var(--accent);
-  font-size: 8px;
+  font-size: 13px;
   text-align: center;
 }
 
@@ -694,49 +618,61 @@ html, body {
 .champion-panel {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 8px 12px;
+  gap: 22px;
+  padding: 18px 26px;
   border: 1px solid var(--team, var(--accent));
-  border-left: 5px solid var(--team, var(--accent));
-  border-radius: 9px;
+  border-left: 8px solid var(--team, var(--accent));
+  border-radius: 14px;
   background: linear-gradient(90deg, rgba(255, 255, 255, 0.07), rgba(0, 0, 0, 0.3));
+  max-width: 900px;
 }
-.champion-badge { width: 44px; height: 44px; flex: none; border-radius: 6px; }
+.champion-badge { width: 84px; height: 84px; flex: none; border-radius: 10px; }
 .champion-label {
-  font-size: 7px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 1px;
+  letter-spacing: 2px;
   color: var(--accent);
 }
-.champion-name { font-size: 19px; font-weight: 900; line-height: 1.1; }
-.champion-points { margin-top: 2px; font-size: 9px; color: var(--muted); }
-.champion-second { margin-top: 4px; font-size: 8px; color: rgba(255, 255, 255, 0.75); }
+.champion-name { font-size: clamp(24px, 3.6vh, 38px); font-weight: 900; line-height: 1.1; }
+.champion-points { margin-top: 4px; font-size: 15px; color: var(--muted); }
+.champion-second { margin-top: 8px; font-size: 13px; color: rgba(255, 255, 255, 0.75); }
+
+@media (max-width: 700px) {
+  .champion-panel { flex-direction: column; text-align: center; }
+  .standings-row { grid-template-columns: 36px minmax(120px, 1.4fr) 1fr 76px; }
+}
 
 /* ---------------------------- loading ------------------------------ */
 
-.loading-screen { justify-content: center; gap: 11px; }
+.loading-screen { justify-content: center; gap: 22px; }
 .spinner {
-  width: 26px; height: 26px;
-  border: 3px solid rgba(255, 255, 255, 0.14);
+  width: 46px; height: 46px;
+  border: 4px solid rgba(255, 255, 255, 0.14);
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 0.85s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-.loading-text { color: var(--muted); font-size: 10px; letter-spacing: 0.4px; }
+.loading-text { color: var(--muted); font-size: 15px; letter-spacing: 0.6px; }
 
-
+/* Narrow screens: let the results table scroll rather than squash. */
+@media (max-width: 1100px) {
+  .results-table { overflow-x: auto; }
+  .results-row { min-width: 1000px; }
+  .results-table.scoring .results-row { min-width: 1080px; }
+  .actions { grid-auto-flow: row; }
+}
 
 /* Shown only when the browser refuses to save anything. */
 .storage-warning {
-  max-width: 420px;
-  padding: 4px 8px;
+  max-width: 640px;
+  padding: 10px 14px;
   border: 1px solid rgba(255, 157, 77, 0.5);
-  border-radius: 6px;
+  border-radius: 10px;
   background: rgba(255, 157, 77, 0.10);
   color: #ffbe8a;
-  font-size: 8px;
-  line-height: 1.4;
+  font-size: 13px;
+  line-height: 1.5;
   text-align: center;
 }
 
@@ -748,7 +684,7 @@ html, body {
  * but below the menus, so a menu always takes the taps.
  */
 .touch-controls {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 6;
   display: none;
@@ -758,18 +694,12 @@ html, body {
 }
 .touch-controls.on { display: block; }
 
-/*
- * Every size below is in STAGE pixels - 640 across, 360 down - so the controls hold
- * their proportions on any screen and the browser scales them up with everything else.
- * A 40 px button here is a comfortable thumb target on a phone, because the whole
- * stage is being blown up to fill the screen.
- */
 .touch-zone {
   position: absolute;
   left: 0;
-  top: 96px;
+  top: 28%;
   bottom: 0;
-  width: 330px;
+  width: 52%;
   touch-action: none;
 }
 
@@ -788,28 +718,28 @@ html, body {
   transform: translate(-50%, -50%);
 }
 .stick-base {
-  width: 84px;
-  height: 84px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  width: 168px;
+  height: 168px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
   background: radial-gradient(circle, rgba(255, 255, 255, 0.10), rgba(0, 0, 0, 0.28));
 }
 .stick-knob {
-  width: 38px;
-  height: 38px;
-  border: 1px solid rgba(255, 211, 77, 0.9);
+  width: 76px;
+  height: 76px;
+  border: 2px solid rgba(255, 211, 77, 0.9);
   background: rgba(255, 211, 77, 0.35);
-  box-shadow: 0 0 11px rgba(255, 211, 77, 0.35);
+  box-shadow: 0 0 22px rgba(255, 211, 77, 0.35);
 }
 
 .stick-hint {
   position: absolute;
-  left: 12px;
-  bottom: 12px;
+  left: 26px;
+  bottom: 26px;
   color: rgba(255, 255, 255, 0.45);
   font-family: var(--font);
-  font-size: 8px;
+  font-size: 13px;
   line-height: 1.5;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.3px;
   pointer-events: none;
   transition: opacity 0.4s ease;
 }
@@ -817,26 +747,20 @@ html, body {
 
 .touch-buttons {
   position: absolute;
-  right: 9px;
-  bottom: 9px;
+  right: 18px;
+  bottom: 18px;
   display: flex;
   align-items: flex-end;
-  gap: 7px;
+  gap: 14px;
   touch-action: none;
 }
 
-/*
- * Big enough to hit without looking.
- *
- * Sized so they clear 44 real pixels - the accepted minimum for a thumb - on the worst
- * case, which is a phone in landscape: there the stage is limited by HEIGHT and barely
- * scales up at all, so a stage pixel is worth about 1.1 real ones.
- */
+/* Big enough to hit without looking: the smallest is 78px across. */
 .touch-btn {
-  width: 50px;
-  height: 50px;
+  width: 92px;
+  height: 92px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  border: 2px solid rgba(255, 255, 255, 0.35);
   background: rgba(10, 14, 20, 0.55);
   color: #ffffff;
   font-family: var(--font);
@@ -844,18 +768,17 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
-  padding: 0;
+  gap: 2px;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
   transition: transform 0.08s ease, background 0.08s ease;
 }
-.touch-btn .btn-icon { font-size: 13px; line-height: 1; }
-.touch-btn .btn-label { font-size: 6.5px; font-weight: 800; letter-spacing: 0.5px; }
+.touch-btn .btn-icon { font-size: 24px; line-height: 1; }
+.touch-btn .btn-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; }
 
 .touch-btn.go {
-  width: 60px;
-  height: 60px;
+  width: 112px;
+  height: 112px;
   border-color: rgba(142, 240, 142, 0.8);
   background: rgba(142, 240, 142, 0.22);
 }
@@ -864,14 +787,24 @@ html, body {
   background: rgba(255, 143, 107, 0.20);
 }
 .touch-btn.cam {
-  width: 42px;
-  height: 42px;
+  width: 78px;
+  height: 78px;
   border-color: rgba(255, 211, 77, 0.7);
   background: rgba(255, 211, 77, 0.16);
 }
 .touch-btn.held {
   transform: scale(0.94);
   background: rgba(255, 255, 255, 0.34);
+}
+
+/* Short screens - a phone held sideways - get slightly smaller buttons. */
+@media (max-height: 420px) {
+  .touch-btn { width: 76px; height: 76px; }
+  .touch-btn.go { width: 92px; height: 92px; }
+  .touch-btn.cam { width: 66px; height: 66px; }
+  .stick-base { width: 140px; height: 140px; }
+  .stick-knob { width: 64px; height: 64px; }
+  .stick-hint { display: none; }
 }
 
 /* Turn the phone sideways: a racing game in portrait is barely playable. */
@@ -908,17 +841,18 @@ body.mobile-mode #hud { touch-action: none; }
 .prize-screen .prize-banner {
   display: flex;
   align-items: baseline;
-  gap: 6px;
-  padding: 4px 12px;
+  gap: 10px;
+  padding: 10px 22px;
   border: 1px solid rgba(255, 211, 77, 0.5);
   border-radius: 999px;
   background: rgba(255, 211, 77, 0.12);
 }
-.prize-star { font-size: 13px; color: var(--accent); }
-.prize-count { font-size: 18px; font-weight: 900; color: var(--accent); }
-.prize-word { font-size: 8px; letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); }
+.prize-star { font-size: 22px; color: var(--accent); }
+.prize-count { font-size: 30px; font-weight: 900; color: var(--accent); }
+.prize-word { font-size: 13px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
 
-.prize-name { max-width: 200px; }
+.prize-name { max-width: 340px; }
+.prize-teams { max-width: 1100px; }
 .prize-team { cursor: pointer; text-align: center; }
 .prize-team.chosen {
   border-color: var(--accent);
@@ -929,9 +863,9 @@ body.mobile-mode #hud { touch-action: none; }
 .custom-team { position: relative; border-color: var(--accent); }
 .custom-flag {
   position: absolute;
-  top: 4px;
-  right: 5px;
-  font-size: 7px;
+  top: 8px;
+  right: 10px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: 1px;
   color: var(--accent);
@@ -953,24 +887,24 @@ body.mobile-mode #hud { touch-action: none; }
 }
 
 .celebration-card {
-  padding: 13px 22px;
+  padding: 26px 40px;
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 18px;
   background: rgba(8, 11, 16, 0.82);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
   text-align: center;
   animation: celebrate-in 0.45s cubic-bezier(0.2, 1.3, 0.4, 1) both;
 }
 .celebration-card.good { border-color: var(--accent); }
-.celebration-icon { font-size: 30px; line-height: 1; }
+.celebration-icon { font-size: clamp(38px, 7vh, 66px); line-height: 1; }
 .celebration-text {
-  margin-top: 5px;
-  font-size: 19px;
+  margin-top: 10px;
+  font-size: clamp(22px, 4.4vh, 44px);
   font-weight: 900;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.5px;
 }
 .celebration-card.good .celebration-text { color: var(--accent); }
-.celebration-sub { margin-top: 4px; font-size: 9px; color: var(--muted); }
+.celebration-sub { margin-top: 8px; font-size: clamp(13px, 2vh, 17px); color: var(--muted); }
 
 @keyframes celebrate-in {
   from { opacity: 0; transform: translateY(24px) scale(0.9); }
@@ -979,22 +913,22 @@ body.mobile-mode #hud { touch-action: none; }
 
 /* Confetti: pure CSS, so it costs the frame rate nothing. */
 .confetti {
-  position: absolute;
+  position: fixed;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
 }
 .confetti-bit {
   position: absolute;
-  top: -12px;
+  top: -24px;
   border-radius: 2px;
   animation-name: confetti-fall;
   animation-timing-function: linear;
   animation-iteration-count: infinite;
 }
 @keyframes confetti-fall {
-  from { transform: translate3d(0, -40px, 0) rotate(0deg); opacity: 1; }
-  to { transform: translate3d(var(--drift, 0), 400px, 0) rotate(var(--spin, 540deg)); opacity: 0.85; }
+  from { transform: translate3d(0, -10vh, 0) rotate(0deg); opacity: 1; }
+  to { transform: translate3d(var(--drift, 0), 110vh, 0) rotate(var(--spin, 540deg)); opacity: 0.85; }
 }
 
 /* Someone who would rather not have things flying about gets a still version. */
@@ -1004,12 +938,12 @@ body.mobile-mode #hud { touch-action: none; }
 }
 
 .profile-prize {
-  margin-top: 4px;
-  padding: 2px 5px;
-  border-radius: 5px;
+  margin-top: 8px;
+  padding: 5px 9px;
+  border-radius: 8px;
   background: rgba(255, 211, 77, 0.14);
   color: var(--accent);
-  font-size: 8px;
+  font-size: 12px;
   font-weight: 700;
 }
-.report-prize { margin-top: 3px; font-size: 8px; font-weight: 700; color: var(--accent); }
+.report-prize { margin-top: 6px; font-size: 12px; font-weight: 700; color: var(--accent); }

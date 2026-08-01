@@ -278,7 +278,7 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
       wrap.appendChild(warn);
     }
 
-    const grid = el('div', 'profile-grid scroll-area');
+    const grid = el('div', 'profile-grid');
     const cards = [];
     const actions = [];
 
@@ -738,7 +738,6 @@ export function showStandings(champ, options = {}) {
     }
 
     /* --- teams --- */
-    const tables = el('div', 'scroll-area standings-scroll');
     const teamTable = el('div', 'standings-table teams');
     teamTable.appendChild(standingsHead('Constructors', ['Pos', 'Team', 'Drivers', 'Pts']));
     for (const row of teams) {
@@ -763,7 +762,7 @@ export function showStandings(champ, options = {}) {
       line.appendChild(pts);
       teamTable.appendChild(line);
     }
-    tables.appendChild(teamTable);
+    wrap.appendChild(teamTable);
 
     /* --- drivers --- */
     const driverTable = el('div', 'standings-table drivers');
@@ -789,8 +788,7 @@ export function showStandings(champ, options = {}) {
       line.appendChild(pts);
       driverTable.appendChild(line);
     }
-    tables.appendChild(driverTable);
-    wrap.appendChild(tables);
+    wrap.appendChild(driverTable);
 
     const actions = el('div', 'actions');
     const cards = [];
@@ -900,7 +898,7 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
     };
     paintSteering();
 
-    const grid = el('div', 'team-grid scroll-area');
+    const grid = el('div', 'team-grid');
     const cards = [];
     const options = [];
 
@@ -1066,7 +1064,7 @@ export function showTrackSelect(profiles = []) {
     };
     paintLaps();
 
-    const grid = el('div', 'track-grid scroll-area');
+    const grid = el('div', 'track-grid');
     const cards = [];
     const available = TRACKS;
 
@@ -1282,7 +1280,7 @@ export function showResults(race, track, options = {}) {
       wrap.appendChild(strip);
     }
 
-    const table = el('div', 'results-table scroll-area' + (scored ? ' scoring' : ''));
+    const table = el('div', 'results-table' + (scored ? ' scoring' : ''));
     const head = el('div', 'results-row head');
     const columns = [
       ['c-pos', 'Pos'], ['c-driver', 'Driver'], ['c-team', 'Team'],
