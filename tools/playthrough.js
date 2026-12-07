@@ -99,9 +99,15 @@ async function chooseCardTitled(cls, title, key = 'ArrowRight') {
     `${cards('device-card')} devices, took Desktop`);
 
   await until(() => cards('mode-card') > 0, 300);
-  // 1, 2, 3 and 4 players, and a way back to the device screen.
-  log(cards('mode-card') === 5, 'title screen shows every player count',
-    `${cards('mode-card')} mode cards`);
+  /* Every player count is offered. Checked by name rather than by counting cards,
+   * because the row grows whenever anything else is added to the menu and a bare
+   * count then fails for a reason that has nothing to do with player counts. */
+  const modeTitles = [...document.querySelectorAll('.mode-card .card-title')]
+    .map((e) => e.textContent);
+  const missing = ['1 Player', '2 Players', '3 Players', '4 Players', 'Change device']
+    .filter((t) => !modeTitles.includes(t));
+  log(!missing.length, 'title screen shows every player count',
+    missing.length ? `missing: ${missing.join(', ')}` : modeTitles.join(', '));
 
   // Who's playing. Saved players from previous sessions should be listed here.
   press('Enter');
@@ -129,16 +135,18 @@ async function chooseCardTitled(cls, title, key = 'ArrowRight') {
     `${eventCards} choices, took "Single race"`);
 
   await until(() => cards('driver-card') > 0, 300);
-  log(cards('driver-card') === 14, 'driver select lists all 14 drivers',
+  log(cards('driver-card') === 22, 'driver select lists all 22 drivers',
     `${cards('driver-card')} driver cards`);
 
-  press('ArrowDown');
+  // Past the steering row and the penalty checklist, to the first driver.
+  for (let i = 0; i < 40 && !document.querySelector('.driver-card.focused'); i++) press('ArrowRight');
   press('Enter');
   await until(() => cards('track-card') > 0, 300);
   log(cards('track-card') >= 1, 'circuit select appears', `${cards('track-card')} circuit card(s)`);
 
-  // The circuit screen opens focused on the race-length row, so step into the grid.
-  press('ArrowDown');
+  // The circuit screen opens on the race-length row; walk past it and the event-time
+  // row into the circuits.
+  for (let i = 0; i < 40 && !document.querySelector('.track-card.focused'); i++) press('ArrowRight');
   press('Enter');
   const started = await until(() => game.race && game.state === 'racing', 2000);
   const race = game.race;
@@ -211,9 +219,21 @@ async function chooseCardTitled(cls, title, key = 'ArrowRight') {
   log(afterPress === held, 'holding the camera key does not keep cycling',
     `stayed on ${held} for 30 frames with the key down`);
 
-  // All four views must render without blowing up.
+  /* Are the AI actually racing? Taken BEFORE the camera views are stepped through,
+   * deliberately. Cycling the views takes a fixed number of frames per view, so
+   * measuring after it meant this reading drifted later into the race every time a
+   * camera was added - and it is read a few seconds in, while the field is still
+   * sorting out the first corner, which is exactly where a small shift in timing
+   * changes the answer. What the AI are doing has nothing to do with how many
+   * cameras exist, so it should not be timed by them. */
+  const movingAI = race.cars.filter((c) => !c.isPlayer && c.vehicle.speedKmh > 40).length;
+  log(movingAI >= 9, 'AI cars are racing', `${movingAI} of ${race.cars.length - 1} AI cars above 40 km/h`);
+
+  // Every view must render without blowing up. The count comes from the camera
+  // module, so a newly added view is checked here the moment it exists.
+  const { VIEWS } = await import('../src/render/cameras.js');
   const seen = new Set();
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < VIEWS.length; i++) {
     seen.add(game.rigs[0].view);
     press('Shift');
     await frames(8);
@@ -222,10 +242,8 @@ async function chooseCardTitled(cls, title, key = 'ArrowRight') {
       errors.push(`camera went non-finite in ${game.rigs[0].view}`);
     }
   }
-  log(seen.size === 4, 'all four camera views render', [...seen].join(', '));
-
-  const movingAI = race.cars.filter((c) => !c.isPlayer && c.vehicle.speedKmh > 40).length;
-  log(movingAI >= 9, 'AI cars are racing', `${movingAI} of 13 AI cars above 40 km/h`);
+  log(seen.size === VIEWS.length, `all ${VIEWS.length} camera views render`,
+    [...seen].join(', '));
 
   const hud = document.getElementById('hud');
   const data = hud.getContext('2d').getImageData(0, 0, hud.width, hud.height).data;

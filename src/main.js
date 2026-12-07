@@ -14,12 +14,25 @@ import { buildTrackMeshes, buildEnvironment } from './track/trackMesh.js';
 import { findTrack } from './data/tracks.js';
 import { buildCar } from './render/carModel.js';
 import { CameraRig, VIEW_LABELS } from './render/cameras.js';
-import { RaceState, PHASE } from './race/raceState.js';
+import { RaceState, PHASE, PHYSICS_DT, SESSIONS } from './race/raceState.js';
+import * as Weekend from './ui/weekendScreens.js';
+import * as CardScreens from './ui/driverCardScreens.js';
+import { driverRating } from './driverCard.js';
 import { ReplayManager, REPLAY_DURATION } from './replay/replayManager.js';
+import { MovieManager, MOVIE_SKIP } from './replay/movieManager.js';
+import { installMovieBar, showMovieBar, updateMovieBar } from './ui/movieBar.js';
 import { Hud, formatTime } from './ui/hud.js';
 import { GameAudio } from './audio/audio.js';
 import { driverName, teamName } from './data/teams.js';
 import * as Screens from './ui/screens.js';
+import {
+  installSettings, showGear, closeSettings, clearSettingsListeners,
+} from './ui/settings.js';
+import {
+  installControls, showPauseButton, showHomeButton, showBackButton,
+  setPauseButtonState,
+} from './ui/nav.js';
+import { abandonScreen, ensureElement } from './ui/dom.js';
 import { InputManager } from './input.js';
 import {
   computeViewports, isSideBySide, viewportSize, onViewportChange, dividers,
@@ -50,6 +63,40 @@ class Game {
 
     this.store = new ProfileStore();
     this.profiles = [];
+
+    // The gear in the corner of every menu. It opens on whoever is playing, and tells
+    // us when an account has been renamed or deleted so nothing here keeps pointing
+    // at somebody who is no longer saved.
+    installSettings(this.store, {
+      currentProfileId: () => this.currentProfileId(),
+      onChange: () => { this.profiles = this.profiles.filter((p) => this.store.get(p.id)); },
+    });
+    showGear(true);
+
+    // Pause and home, in the same corner as the gear.
+    this.paused = false;
+    this.goingHome = false;
+    installControls({
+      onPause: () => this.togglePause(),
+      onHome: () => this.goHome(),
+      onBack: () => this.goBack(),
+    });
+    this.armHomeGate();
+    this.armBackGate();
+
+    // Movie mode's transport bar. Built once; shown only while the film is up.
+    installMovieBar({
+      onPlayPause: () => this.movie?.togglePause(),
+      onSlower: () => this.movie?.slower(),
+      onFaster: () => this.movie?.faster(),
+      onSkipBack: () => this.movie?.skip(-MOVIE_SKIP),
+      onSkipOn: () => this.movie?.skip(MOVIE_SKIP),
+      onSeek: (f) => this.movie?.seekFraction(f),
+      onCamera: () => this.rigs[0]?.cycleView(),
+      onFollow: () => this.movie?.followNext(),
+      onExit: () => this.finishMovie(),
+    });
+
     // Set while a season is being raced; null for a one-off race.
     this.championship = null;
     this.seasonAction = null;
@@ -80,6 +127,15 @@ class Game {
         if (this.race?.mode === 4) return;
         this.muted = !this.muted;
         this.audio.setMuted(this.muted);
+      }
+      // P pauses as well as the button. It is free in every player's key map, even
+      // with four people on one keyboard, so it never steals somebody's control.
+      if (e.key === 'p' || e.key === 'P') this.togglePause();
+      // Practice and qualifying: F ends the session early, X starts it again.
+      if (this.race?.session && this.state === 'racing' && !this.paused) {
+        // With three or four on one keyboard F is player 3's steering: the button only.
+        if ((e.key === 'f' || e.key === 'F') && this.race.mode < 3) this.finishSessionEarly();
+        if (e.key === 'x' || e.key === 'X') this.restartSession();
       }
     });
 
@@ -128,6 +184,120 @@ class Game {
     try { localStorage.setItem('apex-grand-prix.device', device); } catch { /* fine */ }
   }
 
+  /**
+   * Whose account the settings should open on: player 1 if a race is being set up,
+   * otherwise whoever played last, and failing that the only name saved.
+   */
+  currentProfileId() {
+    return this.profiles[0]?.id
+      || this.store.lastUsed(0)?.id
+      || this.store.list()[0]?.id
+      || null;
+  }
+
+  /* ------------------------- pause and home ------------------------ */
+
+  /**
+   * Freezes the race where it stands.
+   *
+   * Only while there is a race actually running: pausing the results table or the
+   * menus would freeze nothing and leave somebody looking at a stopped button.
+   */
+  togglePause() {
+    if (this.state !== 'racing' || !this.race) {
+      if (this.paused) this.setPaused(false);
+      return;
+    }
+    this.setPaused(!this.paused);
+  }
+
+  setPaused(paused) {
+    this.paused = paused;
+    setPauseButtonState(paused);
+    // The engines are the giveaway: a frozen picture with the field still howling
+    // behind it does not read as paused at all.
+    if (paused) this.audio.silenceEngines();
+  }
+
+  /**
+   * One page back, to whatever was in front of this one.
+   *
+   * Refused during a race, a replay or the film: there is no previous PAGE from any
+   * of those - you are not in the menus at all - and the way out of a race is the
+   * home button, which says what it does. The button is hidden then anyway; this is
+   * the guard behind it, for the keyboard and for anything that gets the state wrong.
+   *
+   * Implemented as the same signal Escape sends, so there is exactly one way back
+   * through the flow rather than two that could disagree.
+   */
+  goBack() {
+    if (this.state !== 'menu') return;
+    closeSettings();
+    abandonScreen();
+    this.rejectScreen?.(new Error('cancelled'));
+  }
+
+  /**
+   * Walks out of whatever is happening and goes back to the very first screen.
+   *
+   * Whatever was on screen is abandoned where it stands - the promise the game is
+   * waiting on never settles, and instead the home gate below rejects, which unwinds
+   * the whole run() flow in one go. The one thing that must not be left behind is a
+   * listener: an abandoned screen still holding the keyboard would steal the arrow
+   * keys from every screen after it.
+   */
+  goHome() {
+    if (this.goingHome) return;
+    this.goingHome = true;
+
+    closeSettings();
+    clearSettingsListeners();
+    abandonScreen();
+
+    this.setPaused(false);
+    this.teardownRace();
+    this.championship = null;
+    this.seasonAction = null;
+    this.profiles = [];
+    Screens.hideUI();
+
+    this.rejectHome?.(new Error('home'));
+  }
+
+  /**
+   * Arms the signal the home button fires.
+   *
+   * Re-armed every time it goes off, because a rejected promise stays rejected and
+   * the next screen would give up the instant it was raced against it.
+   */
+  armHomeGate() {
+    this.homeGate = new Promise((_, reject) => { this.rejectHome = reject; });
+    // Nothing awaits this on its own, and an unhandled rejection would be noise.
+    this.homeGate.catch(() => {});
+  }
+
+  /**
+   * The same idea for the back button, re-armed for every page.
+   *
+   * Separate from the home gate because they mean different things - one page back
+   * against all the way out - and because this one fires far more often, so it must
+   * not carry a rejection over from the page before.
+   */
+  armBackGate() {
+    this.backGate = new Promise((_, reject) => { this.rejectScreen = reject; });
+    this.backGate.catch(() => {});
+  }
+
+  /**
+   * Waits for something, but gives up the moment somebody presses home.
+   *
+   * Everything the game waits on goes through here - screens, the flag, the replay -
+   * because the home button has to work during all of them, not just the menus.
+   */
+  untilHome(promise) {
+    return Promise.race([promise, this.homeGate, this.backGate]);
+  }
+
   /** What to highlight on the device screen: what was chosen last, or a guess. */
   suggestedDevice() {
     try {
@@ -137,61 +307,237 @@ class Game {
     return TouchControls.likelyTouch() ? 'mobile' : 'desktop';
   }
 
+  /**
+   * The menu flow, as an ordered list of pages.
+   *
+   * Written as a list rather than as a run of `await`s so that BACK can mean what it
+   * says: one page back. A straight sequence of awaits can only ever be abandoned and
+   * restarted from the top, which is what Escape used to do - press it on the circuit
+   * list and you were returned to the title screen, several pages further back than
+   * you asked for.
+   *
+   * The list is rebuilt on every step, because its shape depends on answers given
+   * part-way down it: two players means two "who is driving" pages and two driver
+   * pages, and a championship ends on a different page to a single race. Each page
+   * has a name, and the cursor moves by name rather than by number, so the list
+   * changing under it never lands the player on the wrong page.
+   *
+   * @returns the pages, in order, for the answers given so far
+   */
+  flowPages(ctx) {
+    const pages = [
+      {
+        name: 'device',
+        run: async () => {
+          this.setDevice(await Screens.showDeviceSelect(this.suggestedDevice()));
+        },
+      },
+      {
+        name: 'title',
+        run: async () => {
+          const chosen = await Screens.showTitle(this.device);
+          // Three of the cards are not a step forward at all: one goes back to the
+          // device screen, and the others open the rankings or the awards and come
+          // back here.
+          if (chosen === 'device') { this.device = null; return 'back'; }
+          if (chosen === 'awards') {
+            await Screens.showAwards(this.store);
+            return 'stay';
+          }
+          if (chosen === 'rankings') {
+            await Screens.showRankings(this.store);
+            return 'stay';
+          }
+          if (chosen === 'mycard') {
+            await CardScreens.runDriverCard(this.store);
+            return 'stay';
+          }
+          // Championship mode is one driver chasing the world title, weekend by weekend.
+          ctx.weekend = chosen === 'championship';
+          ctx.mode = ctx.weekend ? 1 : chosen;
+          if (ctx.weekend) ctx.event = null;
+          return undefined;
+        },
+      },
+    ];
+
+    for (let i = 0; i < (ctx.mode || 0); i++) {
+      pages.push({
+        name: `profile-${i}`,
+        run: async () => {
+          const claimed = ctx.profiles.slice(0, i).map((p) => p.id);
+          ctx.profiles[i] = await Screens.showProfileSelect(this.store, i, ctx.mode, claimed);
+          ctx.profiles.length = i + 1;
+          this.profiles = ctx.profiles;
+          // A prize is offered as soon as its owner is known, so going back from it
+          // returns to the name it belongs to rather than to somebody else's.
+          await this.offerPrize(ctx.profiles[i]);
+        },
+      });
+    }
+
+    if (ctx.mode && ctx.weekend) {
+      /* Championship mode: pick the team and driver first, then the season. */
+      pages.push({
+        name: 'driver-0',
+        run: async () => {
+          const profile = this.store.get(ctx.profiles[0].id) || ctx.profiles[0];
+          ctx.players[0] = await Screens.showDriverSelect(0, [], 1, profile);
+          ctx.players.length = 1;
+        },
+      });
+      pages.push({
+        name: 'weekend-setup',
+        run: async () => {
+          const saved = Championship.from(this.store.weekendChampionship());
+          const profile = this.store.get(ctx.profiles[0].id) || ctx.profiles[0];
+          const choice = await Weekend.showWeekendSetup(saved, profile);
+          ctx.champ = choice.resume ? saved : new Championship({
+            laps: choice.laps,
+            eventTime: choice.eventTime,
+            practiceMinutes: choice.practiceMinutes,
+            weekend: true,
+          });
+        },
+      });
+      pages.push({
+        name: 'weekend-run',
+        run: async () => {
+          this.rememberChoices(ctx.profiles, ctx.players, ctx.champ.laps, ctx.champ.eventTime);
+          this.claimCustomDrivers(ctx.profiles, ctx.players, 'championship', ctx.champ);
+          this.store.saveWeekendChampionship(ctx.champ.toJSON());
+          await this.runWeekendChampionship(ctx.players, ctx.champ);
+        },
+      });
+      return pages;
+    }
+
+    if (ctx.mode) {
+      pages.push({
+        name: 'event',
+        run: async () => {
+          ctx.saved = Championship.from(this.store.championship());
+          ctx.event = await Screens.showEventSelect(ctx.saved);
+        },
+      });
+    }
+
+    if (ctx.event) {
+      for (let i = 0; i < ctx.mode; i++) {
+        pages.push({
+          name: `driver-${i}`,
+          run: async () => {
+            const taken = ctx.players.slice(0, i).map((p) => p.driverId);
+            const profile = this.store.get(ctx.profiles[i].id) || ctx.profiles[i];
+            ctx.players[i] = await Screens.showDriverSelect(i, taken, ctx.mode, profile);
+            ctx.players.length = i + 1;
+          },
+        });
+      }
+
+      pages.push(ctx.event === 'single'
+        ? {
+          name: 'track',
+          run: async () => {
+            const { trackId, laps, eventTime, qualifying } = await Screens.showTrackSelect(ctx.profiles);
+            ctx.trackId = trackId;
+            ctx.laps = laps;
+            ctx.eventTime = eventTime;
+            ctx.qualifying = !!qualifying;
+          },
+        }
+        : {
+          name: 'season',
+          run: async () => {
+            // Carrying on with a saved season needs no setting up.
+            ctx.champ = ctx.saved;
+            if (ctx.event === 'season') {
+              const { laps, eventTime } = await Screens.showSeasonSetup(ctx.profiles);
+              ctx.champ = new Championship({ laps, eventTime });
+            }
+          },
+        });
+
+      pages.push({
+        name: 'race',
+        run: async () => {
+          if (ctx.event === 'single') {
+            this.rememberChoices(ctx.profiles, ctx.players, ctx.laps, ctx.eventTime);
+            this.claimCustomDrivers(ctx.profiles, ctx.players, 'single');
+            this.eventTime = ctx.eventTime || 'day';
+            if (ctx.qualifying) {
+              await this.runQualifyingAndRace(ctx.mode, ctx.players, ctx.trackId, ctx.laps);
+              return;
+            }
+            await this.startRace(ctx.mode, ctx.players, ctx.trackId, ctx.laps);
+            return;
+          }
+          this.rememberChoices(ctx.profiles, ctx.players, ctx.champ.laps, ctx.champ.eventTime);
+          // A prize driver taken into a season stays for the whole season, so it is
+          // recorded with the season - a table loaded back later still knows them.
+          this.claimCustomDrivers(ctx.profiles, ctx.players, 'championship', ctx.champ);
+          this.store.saveChampionship(ctx.champ.toJSON());
+          await this.runChampionship(ctx.mode, ctx.players, ctx.champ);
+        },
+      });
+    }
+
+    return pages;
+  }
+
   async run() {
     for (;;) {
-      try {
-        if (!this.device) this.setDevice(await Screens.showDeviceSelect(this.suggestedDevice()));
+      /* A fresh set of answers each time round the outer loop: reaching the flag, or
+       * pressing home, starts the whole flow again. Going BACK does not - it stays in
+       * here, keeping every answer already given, which is the point of it. */
+      const ctx = { mode: 0, profiles: [], players: [], event: null };
+      let at = this.device ? 'title' : 'device';
 
-        const mode = await Screens.showTitle(this.device);
-        if (mode === 'device') { this.device = null; continue; }
+      while (at) {
+        const pages = this.flowPages(ctx);
+        const index = pages.findIndex((page) => page.name === at);
+        if (index < 0) break;                     // the flow no longer has this page
 
-        // Who is at the keyboard. Their settings and records travel with them.
-        const profiles = [];
-        for (let i = 0; i < mode; i++) {
-          const claimed = profiles.map((p) => p.id);
-          profiles.push(await Screens.showProfileSelect(this.store, i, mode, claimed));
+        // Back is offered wherever there is a page behind this one, and never on the
+        // first: a button that does nothing is worse than no button.
+        showHomeButton(at !== 'device');
+        showBackButton(index > 0);
+        this.armBackGate();
+
+        let outcome;
+        try {
+          outcome = await this.untilHome(pages[index].run());
+        } catch (err) {
+          // The home button, from anywhere: forget the device too, so the next thing
+          // shown is the screen it promises to take you to.
+          if (err && err.message === 'home') {
+            this.goingHome = false;
+            this.armHomeGate();
+            this.device = null;
+            at = null;
+            break;
+          }
+          /* Back, from the button or from Escape - both mean one page back now. On
+           * the first page there is nothing behind it but the device screen. */
+          if (err && err.message === 'cancelled') {
+            if (index > 0) { at = pages[index - 1].name; continue; }
+            this.device = null;
+            at = null;
+            break;
+          }
+          console.error(err);
+          Screens.showError(err?.message || String(err));
+          return;
         }
-        this.profiles = profiles;
 
-        // Anyone who has earned a prize gets the chance to spend it before choosing.
-        for (let i = 0; i < mode; i++) await this.offerPrize(profiles[i]);
+        if (outcome === 'stay') continue;
 
-        // Single race or a championship? A saved season is offered here.
-        const saved = Championship.from(this.store.championship());
-        const event = await Screens.showEventSelect(saved);
-
-        const players = [];
-        for (let i = 0; i < mode; i++) {
-          const taken = players.map((p) => p.driverId);
-          const profile = this.store.get(profiles[i].id) || profiles[i];
-          players.push(await Screens.showDriverSelect(i, taken, mode, profile));
-        }
-
-        if (event === 'single') {
-          const { trackId, laps } = await Screens.showTrackSelect(profiles);
-          this.rememberChoices(profiles, players, laps);
-          this.claimCustomDrivers(profiles, players, 'single');
-          await this.startRace(mode, players, trackId, laps);
-          continue;
-        }
-
-        // A championship: either carry on with the saved one or set up a new one.
-        let champ = saved;
-        if (event === 'season') {
-          const { laps } = await Screens.showSeasonSetup();
-          champ = new Championship({ laps });
-        }
-        this.rememberChoices(profiles, players, champ.laps);
-        // A prize driver taken into a season stays for the whole season, so it is
-        // recorded with the season - a table loaded back later still knows them.
-        this.claimCustomDrivers(profiles, players, 'championship', champ);
-        this.store.saveChampionship(champ.toJSON());
-        await this.runChampionship(mode, players, champ);
-      } catch (err) {
-        if (err && err.message === 'cancelled') continue; // Esc: go back a step
-        console.error(err);
-        Screens.showError(err?.message || String(err));
-        return;
+        // Worked out from the list as it stands AFTER the page ran, because the
+        // answer just given may have changed the shape of what follows.
+        const after = this.flowPages(ctx);
+        const now = after.findIndex((page) => page.name === at);
+        const next = after[now + (outcome === 'back' ? -1 : 1)];
+        at = next ? next.name : null;
       }
     }
   }
@@ -205,7 +551,7 @@ class Game {
   async offerPrize(profile) {
     if (!this.store.canMakeCustomDriver(profile.id)) return;
     const current = this.store.get(profile.id);
-    const choice = await Screens.showPrizeScreen(current);
+    const choice = await this.untilHome(Screens.showPrizeScreen(current));
     if (choice) this.store.makeCustomDriver(profile.id, choice);
   }
 
@@ -224,12 +570,15 @@ class Game {
   }
 
   /** Remembers each person's choices, so next time is set up the way they like it. */
-  rememberChoices(profiles, players, laps) {
+  rememberChoices(profiles, players, laps, eventTime) {
     profiles.forEach((profile, i) => {
       this.store.rememberSettings(profile.id, {
         steering: players[i].steering,
         driverId: players[i].driverId,
         laps,
+        // Saved as the race starts, so next time they are already set the same way.
+        penalties: players[i].penalties,
+        eventTime,
       });
     });
   }
@@ -243,6 +592,7 @@ class Game {
    */
   async runChampionship(mode, players, champ) {
     this.championship = champ;
+    this.eventTime = champ.eventTime || 'day';
 
     while (!champ.complete) {
       const trackId = champ.nextTrackId;
@@ -261,29 +611,237 @@ class Game {
     if (champ.complete) this.store.clearChampionship();
   }
 
+  /** Writes a season to wherever its kind is kept. */
+  saveSeason(champ) {
+    if (champ.weekend) this.store.saveWeekendChampionship(champ.toJSON());
+    else this.store.saveChampionship(champ.toJSON());
+  }
+
+  /* ----------------------- championship weekends ------------------ */
+
+  /**
+   * Championship mode: every round of the calendar as a full weekend - four practice
+   * sessions, qualifying, and the race from the grid qualifying set - with points
+   * after each race and the next weekend straight after.
+   *
+   * The season is saved after every race, so stopping between (or during) weekends
+   * loses nothing but the weekend in progress.
+   */
+  async runWeekendChampionship(players, champ) {
+    this.championship = champ;
+    this.eventTime = champ.eventTime || 'day';
+
+    while (!champ.complete) {
+      const outcome = await this.runWeekend(players, champ);
+      if (outcome === 'quit') break;
+    }
+
+    this.championship = null;
+    if (champ.complete) this.store.clearWeekendChampionship();
+  }
+
+  /** How long qualifying runs: long enough for an out lap and two flying laps. */
+  qualifyingSeconds(track) {
+    return Math.round(Math.max(150, track.estimatedLapTime() * 2.8));
+  }
+
+  /**
+   * A single race with qualifying first. Qualifying is its own session on the same
+   * circuit - its own timing, its own results - and the only thing it hands the race
+   * is the order of the grid. @returns 'raced' | 'quit'
+   */
+  async runQualifyingAndRace(mode, players, trackId, laps) {
+    const def = findTrack(trackId);
+    let rows = null;
+    for (;;) {
+      Screens.showLoading(`Qualifying · ${def.name} — building the circuit…`);
+      await new Promise((r) => setTimeout(r, 30));
+      const track = new Track(def);
+      const session = { ...SESSIONS.find((s) => s.kind === 'qualifying'),
+        duration: this.qualifyingSeconds(track) };
+      const result = await this.runSession(players, trackId, laps, session, mode);
+      if (result.restart) continue;
+      const choice = await this.untilHome(Weekend.showSessionResults(result.rows,
+        this.lastSessionTrack, session, null, { nextLabel: 'the starting grid', players: mode }));
+      if (choice === 'restart') continue;
+      if (choice === 'quit') return 'quit';
+      rows = result.rows;
+      break;
+    }
+    if (await this.untilHome(Weekend.showStartingGrid(rows, this.lastSessionTrack, null,
+      { laps })) === 'quit') return 'quit';
+
+    Screens.showLoading(`${def.name} — to the grid…`);
+    await new Promise((r) => setTimeout(r, 30));
+    await this.startRace(mode, players, trackId, laps, {
+      gridOrder: rows.map((r) => r.driver.id),
+    });
+    return 'raced';
+  }
+
+  /** One weekend. @returns 'next' | 'quit' */
+  async runWeekend(players, champ) {
+    const trackId = champ.nextTrackId;
+    const def = findTrack(trackId);
+
+    if (await this.untilHome(Weekend.showWeekendSchedule(champ, 0)) === 'quit') return 'quit';
+
+    let qualifying = null;
+    for (let i = 0; i < SESSIONS.length; i++) {
+      const base = SESSIONS[i];
+      for (;;) {
+        Screens.showLoading(`${base.name} · ${def.name} — building the circuit…`);
+        await new Promise((r) => setTimeout(r, 30));
+        const track = new Track(def);
+        const session = {
+          ...base,
+          duration: base.kind === 'practice'
+            ? champ.practiceMinutes * 60 : this.qualifyingSeconds(track),
+        };
+        const { rows, restart } = await this.runSession(players, trackId, champ.laps, session);
+        if (restart) continue;
+
+        const nextLabel = i + 1 < SESSIONS.length ? SESSIONS[i + 1].name : 'the starting grid';
+        const choice = await this.untilHome(
+          Weekend.showSessionResults(rows, this.lastSessionTrack, session, champ, { nextLabel }));
+        if (choice === 'restart') continue;
+        if (choice === 'quit') return 'quit';
+        if (session.kind === 'qualifying') qualifying = rows;
+        break;
+      }
+    }
+
+    // The race preparation screen: the grid, exactly as qualifying set it.
+    if (await this.untilHome(
+      Weekend.showStartingGrid(qualifying, this.lastSessionTrack, champ)) === 'quit') return 'quit';
+
+    Screens.showLoading(`Round ${champ.round} of ${champ.total} — to the grid…`);
+    await new Promise((r) => setTimeout(r, 30));
+    this.seasonAction = null;
+    await this.startRace(1, players, trackId, champ.laps, {
+      gridOrder: qualifying.map((r) => r.driver.id),
+    });
+    return this.seasonAction === 'quit' ? 'quit' : 'next';
+  }
+
+  /**
+   * Runs one practice or qualifying session, with the player driving.
+   * @returns { rows, restart } - the timing sheet, or a request to start again
+   */
+  async runSession(players, trackId, laps, session, mode = 1) {
+    this.setupRace(mode, players, trackId, laps, { session });
+    this.lastSessionTrack = this.track;
+    this.showSessionBar(true);
+    const outcome = await this.untilHome(
+      new Promise((resolve) => { this.onSessionComplete = resolve; }));
+    this.fastForwarding = false;
+    const rows = outcome.restart ? null : this.race.sessionResults();
+    this.teardownRace();
+    return { rows, restart: !!outcome.restart };
+  }
+
+  /**
+   * The player has done enough: their car comes in, and the rest of the session is
+   * run without drawing it, so every other driver still gets the whole session to
+   * set their times. The times are real - the field keeps driving to the clock.
+   */
+  async finishSessionEarly() {
+    const race = this.race;
+    if (!race?.session || this.fastForwarding || race.phase === PHASE.FINISHED) return;
+    this.fastForwarding = true;
+    this.setPaused(false);
+    race.parkPlayers();
+    this.state = 'fastforward';
+    this.showSessionBar(false);
+    showPauseButton(false);
+    this.touch.hide();
+    this.audio.silenceEngines();
+    const idle = race.players.map(() => ({ throttle: 0, brake: 1, steer: 0 }));
+    const step = () => {
+      if (this.race !== race) return;               // left in the meantime
+      const t0 = performance.now();
+      while (race.phase !== PHASE.FINISHED && performance.now() - t0 < 40) {
+        for (let k = 0; k < 24 && race.phase !== PHASE.FINISHED; k++) race.step(PHYSICS_DT, idle);
+      }
+      const left = Math.max(0, Math.ceil(race.sessionTimeLeft));
+      Screens.showLoading(race.flagOut
+        ? 'Chequered flag - the last laps are being completed…'
+        : `The rest of the field is still running · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`);
+      if (race.phase !== PHASE.FINISHED) setTimeout(step, 0);
+    };
+    step();
+  }
+
+  /** Starts the session again from nothing; no times from this run are kept. */
+  restartSession() {
+    if (!this.race?.session || this.fastForwarding) return;
+    this.onSessionComplete?.({ restart: true });
+    this.onSessionComplete = null;
+  }
+
+  /** The on-screen Finish / Restart buttons for practice and qualifying. */
+  showSessionBar(visible) {
+    if (!this.sessionBar) {
+      const bar = ensureElement('session-bar', 'div', 'session-bar hidden');
+      const finish = document.createElement('button');
+      finish.className = 'session-button';
+      finish.textContent = 'End session (F)';
+      this.sessionFinishButton = finish;
+      finish.addEventListener('click', () => this.finishSessionEarly());
+      const restart = document.createElement('button');
+      restart.className = 'session-button';
+      restart.textContent = 'Restart (X)';
+      restart.addEventListener('click', () => this.restartSession());
+      for (const b of [finish, restart]) {
+        b.addEventListener('keydown', (e) => e.preventDefault());
+        bar.appendChild(b);
+      }
+      this.sessionBar = bar;
+    }
+    this.sessionFinishButton.textContent = (this.race?.mode || 1) < 3 ? 'End session (F)' : 'End session';
+    this.sessionBar.classList.toggle('hidden', !visible);
+  }
+
   /* --------------------------- race setup ------------------------- */
 
-  async startRace(mode, players, trackId, laps) {
+  async startRace(mode, players, trackId, laps, extra = {}) {
+    this.setupRace(mode, players, trackId, laps, extra);
+    // Wait until the race is over and the player has chosen what to do next.
+    await this.raceLifecycle(mode, players, trackId, laps, extra);
+  }
+
+  /**
+   * Builds the circuit, the cars and the cameras, and starts the clock.
+   *
+   * @param extra.gridOrder  driver ids, pole first: the grid qualifying set
+   * @param extra.session    a practice or qualifying session instead of a race
+   */
+  setupRace(mode, players, trackId, laps, extra = {}) {
     this.teardownRace();
 
     const track = new Track(findTrack(trackId));
     this.track = track;
 
+    // Day, evening or night (data/eventTimes.js): lights the sky, the circuit and the
+    // cars alike.
+    const timeOfDay = this.eventTime || 'day';
     this.scene = new THREE.Scene();
-    const env = buildEnvironment(track, this.scene, this.renderer);
+    const env = buildEnvironment(track, this.scene, this.renderer, timeOfDay);
     this.sun = env.sun;
-    buildTrackMeshes(track, this.scene);
+    buildTrackMeshes(track, this.scene, { timeOfDay });
 
     this.race = new RaceState(track, {
       mode,
       laps,
       players,
+      session: extra.session || null,
+      gridOrder: extra.gridOrder || null,
       onEvent: (e) => this.onRaceEvent(e),
     });
 
     // Car models.
     this.carVisuals = this.race.cars.map((car) => {
-      const model = buildCar(car.team, car.driver);
+      const model = buildCar(car.team, car.driver, { timeOfDay });
       this.scene.add(model.group);
       return model;
     });
@@ -298,7 +856,9 @@ class Game {
     });
 
     this.hud = new Hud(track);
-    if (this.championship) {
+    if (extra.session) {
+      this.hud.addMessage(`${extra.session.name} · ${track.name}`, 4.5);
+    } else if (this.championship) {
       this.hud.addMessage(
         `Round ${this.championship.round} of ${this.championship.total}`, 4.5);
     }
@@ -310,16 +870,22 @@ class Game {
     this.state = 'racing';
     this.lastCountdownLights = -1;
     Screens.hideUI();
+    // Nothing behind the gear belongs in the middle of a race. Pause does.
+    showGear(false);
+    showBackButton(false);
+    this.setPaused(false);
+    showPauseButton(true);
     if (this.device === 'mobile') this.touch.show();
     this.clock.getDelta(); // discard the loading pause
-
-    // Wait until the race is over and the player has chosen what to do next.
-    await this.raceLifecycle(mode, players, trackId, laps);
   }
 
-  async raceLifecycle(mode, players, trackId, laps) {
-    // Wait for the race to finish.
-    await new Promise((resolve) => { this.onRaceComplete = resolve; });
+  async raceLifecycle(mode, players, trackId, laps, extra = {}) {
+    // Wait for the race to finish - or for somebody to press home and walk out of it.
+    await this.untilHome(new Promise((resolve) => { this.onRaceComplete = resolve; }));
+
+    // The flag is out: there is nothing left to freeze.
+    this.setPaused(false);
+    showPauseButton(false);
 
     // File each person's result under their own name.
     const playerReports = this.recordResults(trackId);
@@ -335,21 +901,35 @@ class Game {
     if (champ) {
       const { rows, fastestDriverId } = roundFromRace(this.race);
       champ.recordRound(trackId, rows, fastestDriverId);
-      this.store.saveChampionship(champ.toJSON());
+      this.saveSeason(champ);
     }
 
     // A beat between the flag and the table of numbers: how did it go, and confetti
     // if it went well. Skipped for a practice lap, which has nobody to finish ahead of.
     if (!this.race.practice) await this.celebrateRace(playerReports);
 
+    showGear(true);
+
     for (;;) {
       const canReplay = this.race.events.some((e) => e.playerIndex >= 0);
-      const action = await Screens.showResults(this.race, this.track,
-        { canReplay, playerReports, championship: champ });
+      // The film needs something recorded to play; two snapshots is a race.
+      const canWatchMovie = (this.race.snapshots?.length || 0) > 1;
+      const action = await this.untilHome(Screens.showResults(this.race, this.track,
+        { canReplay, canWatchMovie, playerReports, championship: champ }));
 
       if (action === 'replay') {
         Screens.hideUI();
-        await this.playReplay();
+        showGear(false);
+        await this.untilHome(this.playReplay());
+        showGear(true);
+        continue;                                   // back to the results screen
+      }
+
+      if (action === 'movie') {
+        Screens.hideUI();
+        showGear(false);
+        await this.untilHome(this.playMovie());
+        showGear(true);
         continue;                                   // back to the results screen
       }
 
@@ -358,10 +938,11 @@ class Game {
         // between the two - just as it does after a single race.
         if (champ.complete) await this.celebrateSeason(champ, players);
 
-        const next = await Screens.showStandings(champ, {
+        const next = await this.untilHome(Screens.showStandings(champ, {
           justRaced: trackId,
           playerDriverIds: players.map((p) => p.driverId),
-        });
+          autoAdvance: this.weekendAutoAdvance,
+        }));
         this.seasonAction = next === 'next' ? 'next' : 'quit';
         this.teardownRace();
         return;
@@ -373,7 +954,9 @@ class Game {
       if (action === 'again') {
         Screens.showLoading('Back to the grid…');
         await new Promise((r) => setTimeout(r, 30));
-        await this.startRace(mode, players, trackId, laps);
+        // Racing again keeps the grid qualifying set: the times still stand.
+        await this.startRace(mode, players, trackId, laps,
+          extra.gridOrder ? { gridOrder: extra.gridOrder } : {});
         return;
       }
       this.teardownRace();
@@ -394,10 +977,18 @@ class Game {
     const podium = !!best && best.position <= 3;
 
     const earned = reports.reduce((sum, r) => sum + (r.prizeGained || 0), 0);
-    const subtitle = podium
+    const record = reports.find((r) => r.achievement);
+    let subtitle = podium
       ? `${ordinalOf(best.position)} place · +${earned} prize points`
         + `${this.prizeProgress(reports)}`
       : 'Every race counts. The podium is closer than you think.';
+    /* A lap record outranks the finishing position in the message. Coming fourth and
+     * taking the record off the whole computer is a good afternoon, and being told
+     * "the podium is closer than you think" instead would be daft. */
+    if (record) {
+      subtitle = `★ TRACK RECORD at ${this.track.name} · `
+        + `${formatTime(record.achievement.time)} · ${record.profile.name}`;
+    }
 
     await Screens.showCelebration(podium ? 'podium' : 'try', { subtitle });
   }
@@ -418,6 +1009,20 @@ class Game {
   async celebrateSeason(champ, players) {
     const outcome = this.recordTitles(champ, players);
     if (!outcome) return;
+
+    if (champ.weekend) {
+      // Championship mode is a drivers' title: did the player's driver take it?
+      this.retireCustomDrivers('championship', champ.id);
+      const top = champ.championDriver();
+      const mine = players.some((p) => p.driverId === top.driver.id);
+      await Screens.showCelebration(mine ? 'champion' : 'try', {
+        subtitle: mine
+          ? `World Drivers' Champion with ${teamName(top.team)}!`
+          : `${driverName(top.driver)} (${teamName(top.team)}) is World Drivers' Champion.`
+            + ' Next season is yours.',
+      });
+      return;
+    }
 
     // A prize driver taken into this season has now had its outing.
     this.retireCustomDrivers('championship', champ.id);
@@ -447,7 +1052,10 @@ class Game {
     let earned = 0;
     const reports = [];
     this.profiles.forEach((profile, i) => {
-      const mine = team.drivers.some((d) => d.driver.id === players[i]?.driverId);
+      // An ordinary season is a team's title; Championship mode is a driver's.
+      const mine = champ.weekend
+        ? driver.driver.id === players[i]?.driverId
+        : team.drivers.some((d) => d.driver.id === players[i]?.driverId);
       const outcome = this.store.recordChampionship(profile.id, {
         teamName: teamName(team.team),
         driverName: driverName(driver.driver),
@@ -489,8 +1097,13 @@ class Game {
       const profile = this.profiles[i];
       if (!profile) return null;
       const row = results.find((r) => r.car === car);
+      // The driver card's rating, before and after: it is worked out from the career
+      // record this race is about to be added to.
+      const ratingBefore = driverRating(this.store.get(profile.id)).rating;
       const outcome = this.store.recordRace(profile.id, {
         trackId,
+        // How long the race was, which is what a podium in it is worth.
+        laps: this.race.laps,
         bestLap: car.bestLap,
         position: row ? row.position : results.length,
         fieldSize: this.race.cars.length,
@@ -508,6 +1121,10 @@ class Game {
         podium: outcome.podium,
         prizeGained: outcome.prizeGained,
         prizePoints: outcome.prizePoints,
+        // The track record, if this lap took it off whoever held it.
+        achievement: outcome.achievement,
+        ratingBefore,
+        rating: driverRating(this.store.get(profile.id)).rating,
       };
     }).filter(Boolean);
   }
@@ -525,6 +1142,93 @@ class Game {
     });
   }
 
+  /* ----------------------------- movie ---------------------------- */
+
+  /**
+   * The whole race, start to finish, under the player's control.
+   *
+   * Shares the replay's machinery - one camera rig, one viewport, the recorded
+   * snapshots - but none of its editing. Every camera view is available, and the
+   * player owns the clock.
+   */
+  playMovie() {
+    return new Promise((resolve) => {
+      this.movie = new MovieManager(this.race);
+      this.movieResolve = resolve;
+      this.state = 'movie';
+
+      // One view for the film, whoever was racing: a split screen would be showing
+      // the same recording twice.
+      for (const rig of this.rigs) { rig.setView('chase'); rig.initialised = false; }
+      this.viewports = this.computeViewports(1);
+      this.rigs[0].setAspect(this.viewports[0].w / this.viewports[0].h);
+
+      showMovieBar(true);
+      updateMovieBar(this.movie.caption(), this.movie.followable.length > 1);
+      this.clock.getDelta();
+    });
+  }
+
+  finishMovie() {
+    if (this.state !== 'movie') return;
+    this.state = 'postrace';
+    this.movie?.restoreFinalState();
+    this.movie = null;
+    showMovieBar(false);
+    this.audio.silenceEngines();
+    this.viewports = this.computeViewports(this.race.mode);
+    this.rigs.forEach((rig, i) => {
+      rig.setAspect(this.viewports[i].w / this.viewports[i].h);
+      rig.initialised = false;
+    });
+    this.movieResolve?.();
+    this.movieResolve = null;
+  }
+
+  /**
+   * One frame of the film.
+   *
+   * The keys are the ones a video player has: space stops and starts it, left and
+   * right wind it, and the camera keys work exactly as they do in a race, because a
+   * camera that behaved differently here would be a different camera.
+   */
+  updateMovie(dt) {
+    const movie = this.movie;
+    if (!movie) return;
+
+    if (this.input.consume('Escape')) { this.finishMovie(); return; }
+    if (this.input.consume(' ', 'p')) movie.togglePause();
+    if (this.input.consume('ArrowRight')) movie.faster();
+    if (this.input.consume('ArrowLeft')) movie.slower();
+    if (this.input.consume('ArrowUp')) movie.skip(MOVIE_SKIP);
+    if (this.input.consume('ArrowDown')) movie.skip(-MOVIE_SKIP);
+    if (this.input.consume('f')) movie.followNext();
+    if (this.input.cameraPressed(0, 1) || this.input.consume('c')) {
+      this.rigs[0].cycleView();
+      this.audio.blip(520, 0.06, 0.08);
+    }
+    if (this.input.classicPressed(0, 1)) this.rigs[0].cycleClassicView();
+
+    const followed = movie.update(dt);
+    movie.applyPose(dt);
+    this.syncCarVisuals();
+
+    if (followed) {
+      this.updateCameras(dt, [followed]);
+      /* Engine sound only while the film is running at something like life speed.
+       * At eight times over it is a shriek, and backwards it is nonsense. */
+      if (movie.rate > 0 && movie.rate <= 2) {
+        this.audio.update(dt, [followed], this.race.cars);
+      } else {
+        this.audio.silenceEngines();
+      }
+    }
+
+    this.hud?.update(dt);
+    updateMovieBar(movie.caption(), movie.followable.length > 1);
+    this.render(followed ? [followed] : []);
+  }
+
   finishReplay() {
     this.state = 'postrace';
     this.replay?.restoreFinalState();
@@ -540,6 +1244,7 @@ class Game {
   }
 
   teardownRace() {
+    this.fastForwarding = false;
     if (this.carVisuals) for (const v of this.carVisuals) v.dispose?.();
     this.carVisuals = [];
     this.rigs = [];
@@ -549,6 +1254,9 @@ class Game {
     this.state = 'menu';
     this.audio.silenceEngines();
     this.touch.hide();
+    showGear(true);
+    showPauseButton(false);
+    this.showSessionBar(false);
   }
 
   /* --------------------------- race events ------------------------ */
@@ -582,8 +1290,15 @@ class Game {
         if (ev.type === 'SPIN_OFF') this.audio.cheer(0.25);
         break;
       }
+      case 'pitApproach':
+        if (e.car.isPlayer) {
+          this.hud?.addMessage('Pitting - slowing for the pit entry', 3, { tone: 'warn' });
+        }
+        break;
       case 'pitEntered':
-        if (e.car.isPlayer) this.hud?.addMessage('Pit lane - new tyres', 2.5, { tone: 'warn' });
+        if (e.car.isPlayer) {
+          this.hud?.addMessage('Pit lane - steer, the limiter has the speed', 3, { tone: 'warn' });
+        }
         break;
       case 'pitStopBegin':
         if (e.car.isPlayer) this.audio.cheer(0.3);
@@ -594,11 +1309,61 @@ class Game {
           this.audio.blip(760, 0.14, 0.16);
         }
         break;
+      case 'penaltyWarning':
+        if (e.car.isPlayer) {
+          this.hud?.addMessage(
+            `Track limits warning ${e.strikes} of ${e.of - 1}`
+              + (e.strikes === e.of - 1 ? ' - next one is a penalty' : ''),
+            3.2, { tone: 'warn' });
+        }
+        break;
+      case 'penalty':
+        if (e.car.isPlayer) {
+          this.hud?.addMessage(`${e.seconds}s penalty: ${e.reason}`, 4.5, { tone: 'bad' });
+          this.audio.blip(330, 0.22, 0.18);
+        }
+        break;
       case 'recovered':
         if (e.car.isPlayer) {
           this.hud?.addMessage('Marshals returned you to the track', 3, { tone: 'warn' });
           this.rigs[e.car.playerIndex]?.addShake(0.2);
         }
+        break;
+      case 'temperatureStage': {
+        // Only worth a word to the driver when it is getting worse.
+        if (!e.car.isPlayer) break;
+        const order = ['normal', 'warm', 'hot', 'overheating', 'critical'];
+        if (order.indexOf(e.stage) <= order.indexOf(e.from) || order.indexOf(e.stage) < 2) break;
+        const words = {
+          hot: ['Engine running hot - losing a little power', 'warn'],
+          overheating: ['Engine overheating - lift off to cool it', 'bad'],
+          critical: ['ENGINE CRITICAL - ease off until it cools', 'bad'],
+        }[e.stage];
+        this.hud?.addMessage(words[0], 3.2, { tone: words[1] });
+        if (e.stage === 'critical') this.audio.blip(300, 0.25, 0.2);
+        break;
+      }
+      case 'lapInvalidated':
+        if (e.car.isPlayer) {
+          this.hud?.addMessage('Track limits - this lap will be deleted', 3, { tone: 'bad' });
+          this.audio.blip(260, 0.18, 0.14);
+        }
+        break;
+      case 'lapDeleted':
+        if (e.car.isPlayer) this.hud?.addMessage(`Lap deleted - ${formatTime(e.lapTime)} not counted`, 3, { tone: 'bad' });
+        break;
+      case 'sessionFlag':
+        this.hud?.addMessage('Chequered flag - finish this lap', 4, { big: true });
+        this.audio.blip(660, 0.3, 0.18);
+        break;
+      case 'sessionFinished':
+        this.state = 'postrace';
+        this.audio.cheer(0.8);
+        setTimeout(() => {
+          this.audio.silenceEngines();
+          this.onSessionComplete?.({ restart: false });
+          this.onSessionComplete = null;
+        }, this.fastForwarding ? 0 : 700);
         break;
       case 'raceFinished':
         this.hud?.addMessage('Chequered flag', 4, { big: true });
@@ -624,6 +1389,7 @@ class Game {
 
     if (this.state === 'racing' || this.state === 'postrace') this.updateRacing(dt);
     else if (this.state === 'replay') this.updateReplay(dt);
+    else if (this.state === 'movie') this.updateMovie(dt);
 
     this.input.endFrame();
 
@@ -636,13 +1402,27 @@ class Game {
     const race = this.race;
     if (!race) return;
 
-    // Camera switches (edge-triggered, per player).
+    /* Paused: nothing moves and nothing is read from the keyboard, but the picture is
+     * still drawn every frame. Simply stopping would leave whatever the graphics card
+     * happened to have in its buffer on screen, which is not reliably the last frame
+     * of the race - and a black screen is a crash, not a pause. */
+    if (this.paused) {
+      this.syncCarVisuals();
+      this.render(race.players);
+      return;
+    }
+
+    /* Camera switches (edge-triggered, per player). Two keys each: the ordinary one
+     * steps through every view, and the classic switch flicks between the cockpit
+     * and the mirror. Each player has their own rig, so both work independently of
+     * whoever else is on the keyboard. */
     race.players.forEach((car, i) => {
-      if (this.input.cameraPressed(i, race.mode)) {
-        const view = this.rigs[i].cycleView();
-        this.audio.blip(520, 0.06, 0.08);
-        this.hud?.addMessage(`${race.mode > 1 ? `P${i + 1}: ` : ''}${VIEW_LABELS[view]}`, 1.2);
-      }
+      let view = null;
+      if (this.input.cameraPressed(i, race.mode)) view = this.rigs[i].cycleView();
+      else if (this.input.classicPressed(i, race.mode)) view = this.rigs[i].cycleClassicView();
+      if (!view) return;
+      this.audio.blip(520, 0.06, 0.08);
+      this.hud?.addMessage(`${race.mode > 1 ? `P${i + 1}: ` : ''}${VIEW_LABELS[view]}`, 1.2);
     });
 
     const inputs = race.players.map((_, i) =>
@@ -736,7 +1516,10 @@ class Game {
   aimSunAt(car) {
     if (!this.sun || !car) return;
     const v = car.vehicle;
-    this.sun.position.set(v.x + 220, v.y + 380, v.z + 140);
+    // Where the light sits depends on the event time: overhead by day, low at
+    // sunset, straight down from the floodlights at night.
+    const [ox, oy, oz] = this.sun.userData.offset || [220, 380, 140];
+    this.sun.position.set(v.x + ox, v.y + oy, v.z + oz);
     this.sun.target.position.set(v.x, v.y, v.z);
     this.sun.target.updateMatrixWorld();
   }
@@ -784,6 +1567,11 @@ class Game {
    */
   hudRect(vp) {
     if (!vp) return vp;
+    // Movie mode's transport bar owns the bottom of the screen, so the readouts sit
+    // above it rather than underneath the buttons.
+    if (this.state === 'movie') {
+      return { x: vp.x, y: vp.y, w: vp.w, h: Math.max(120, vp.h - 130) };
+    }
     if (this.device !== 'mobile' || !this.touch.active) return vp;
     // Taken from the real buttons, so the HUD follows them however the stylesheet
     // sizes them on this screen rather than guessing and overlapping.
@@ -807,8 +1595,8 @@ class Game {
         car,
         race: this.race,
         cameraView: this.rigs[i].view,
-        isReplay: this.state === 'replay',
-        label: this.race.mode > 1 && this.state !== 'replay' ? `P${car.playerIndex + 1}` : '',
+        isReplay: this.state === 'replay' || this.state === 'movie',
+        label: this.race.mode > 1 && this.state === 'racing' ? `P${car.playerIndex + 1}` : '',
       });
     });
 
@@ -820,8 +1608,100 @@ class Game {
       ctx.fillRect(line.x, line.y, line.w, line.h);
     }
 
-    if (this.race.phase === PHASE.COUNTDOWN) this.drawStartLights(ctx);
+    if (this.race.phase === PHASE.COUNTDOWN && !this.paused) this.drawStartLights(ctx);
     if (this.state === 'replay') this.drawReplayOverlay(ctx);
+    if (this.state === 'movie') this.drawMovieOverlay(ctx);
+    if (this.paused) this.drawPaused(ctx);
+  }
+
+  /**
+   * Movie mode's caption: what is being watched, where in the race it is, and how
+   * fast it is running. The transport bar itself is real buttons in the page, not
+   * painted here, so a finger can find it.
+   */
+  drawMovieOverlay(ctx) {
+    const movie = this.movie;
+    if (!movie) return;
+    const w = this.viewW, h = this.viewH;
+    const u = h / 1000;
+    const cap = movie.caption();
+
+    /* --- who we are watching --- */
+    if (cap.driver) {
+      const x = 30 * u, y = 30 * u;
+      const boxW = 460 * u, boxH = 78 * u;
+      ctx.fillStyle = 'rgba(8,10,14,0.78)';
+      ctx.beginPath();
+      ctx.roundRect(x, y, boxW, boxH, 8 * u);
+      ctx.fill();
+      ctx.fillStyle = cap.team?.primary || '#ffffff';
+      ctx.fillRect(x, y, 7 * u, boxH);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${28 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(driverName(cap.driver), x + 24 * u, y + 27 * u);
+
+      ctx.font = `600 ${17 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+      const sub = [teamName(cap.team), cap.position ? `P${cap.position}` : '']
+        .filter(Boolean).join(' · ');
+      ctx.fillText(sub, x + 24 * u, y + 56 * u);
+
+      if (cap.playerLabel) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffd34d';
+        ctx.font = `700 ${16 * u}px "Segoe UI", Roboto, sans-serif`;
+        ctx.fillText(cap.playerLabel, x + boxW - 20 * u, y + 27 * u);
+      }
+    }
+
+    /* --- MOVIE badge and the race clock --- */
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = `800 ${24 * u}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = '#ffd34d';
+    ctx.fillText('● MOVIE', 30 * u, 130 * u);
+
+    ctx.font = `600 ${18 * u}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.fillText(`${formatTime(cap.elapsed)} / ${formatTime(cap.duration)}`,
+      30 * u, 158 * u);
+
+    // Why the film stopped, when it stopped on its own.
+    if (cap.atEnd) {
+      ctx.textAlign = 'center';
+      ctx.font = `700 ${26 * u}px "Segoe UI", Roboto, sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(cap.atEnd === 'end' ? 'END OF THE RACE' : 'BACK AT THE START',
+        w / 2, h * 0.16);
+    }
+  }
+
+  /**
+   * The paused card, across the whole screen rather than per player: a split-screen
+   * race is one race, and it is stopped for everybody at once.
+   */
+  drawPaused(ctx) {
+    const w = this.viewW, h = this.viewH;
+    const u = h / 1000;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(6,8,12,0.55)';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.max(34, 78 * u)}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('PAUSED', w / 2, h / 2 - 18 * u);
+
+    ctx.font = `600 ${Math.max(13, 22 * u)}px "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.fillText('P or the ▶ button to carry on · ⌂ to leave the race',
+      w / 2, h / 2 + 40 * u);
+    ctx.restore();
   }
 
   /** Five red lights, then out - a standing start (spec section 5). */
@@ -923,7 +1803,7 @@ class Game {
     const u = h / 1000;
     const results = this.race.results();
     const boxW = Math.min(w * 0.62, 700 * u);
-    const rows = Math.min(results.length, 14);
+    const rows = Math.min(results.length, 20);
     const boxH = (120 + rows * 42) * u;
     const x = (w - boxW) / 2, y = (h - boxH) / 2;
 

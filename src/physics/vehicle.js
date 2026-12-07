@@ -221,6 +221,10 @@ export class Vehicle {
     this.reversing = false;  // latched: reverse stays in until the brake is released
     this.assist = opts.assist || ASSIST_PRESETS.forgiving;
     this.skill = opts.skill ?? 1;   // scales usable grip a touch, for AI variety
+    // Engine power available, 0..1: below 1 when the engine is overheating
+    // (race/temperature.js). Less drive force means less acceleration AND a lower top
+    // speed, because the car meets its drag sooner.
+    this.powerScale = 1;
     this.trackHint = -1;
   }
 
@@ -337,7 +341,7 @@ export class Vehicle {
     const cutting = this.shiftTimer > 0.04; // brief torque cut on a shift
     let driveForce = cutting ? 0
       : throttle * torqueAt(this.rpm) * C.totalRatios[this.gear - 1]
-        * C.drivetrainEfficiency / C.wheelRadius;
+        * C.drivetrainEfficiency / C.wheelRadius * this.powerScale;
 
     /* ---- traction ----
      * The rears can only ever transmit the grip they have, and grip spent cornering

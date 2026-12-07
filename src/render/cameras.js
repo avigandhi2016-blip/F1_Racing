@@ -1,14 +1,18 @@
 /**
  * Camera system (Product Spec section 7).
  *
- * Four views - cockpit, roof, bird's-eye, back-of-car - switched with an
- * edge-triggered key, with a lerped transition between them. Each player gets their
- * own independent camera so split-screen works, and the replay reuses this same
+ * Five views - back-of-car, cockpit, roof, bird's-eye and looking behind - switched
+ * with an edge-triggered key, with a lerped transition between them. Each player gets
+ * their own independent camera so split-screen works, and the replay reuses this same
  * controller so the views behave identically there.
+ *
+ * The order is the cycling order, and "looking behind" is deliberately last: it is
+ * the one you want for a moment and then want to be out of again, so it sits next to
+ * the wrap back round to the view most people drive in.
  */
 import * as THREE from '../../vendor/three.module.js';
 
-export const VIEWS = ['chase', 'cockpit', 'roof', 'bird'];
+export const VIEWS = ['chase', 'cockpit', 'roof', 'bird', 'rear'];
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -17,7 +21,28 @@ export const VIEW_LABELS = {
   roof: 'Roof',
   bird: "Bird's-eye",
   chase: 'Back of car',
+  rear: 'Looking behind',
 };
+
+/**
+ * Views bolted to the car rather than trailing it.
+ *
+ * Looking behind belongs here: a camera that lags the car swings wide of where it is
+ * pointing every time you turn, and when what you are trying to see is a rival half a
+ * car length back, a camera that wanders is worse than no camera.
+ */
+const RIGID_VIEWS = new Set(['cockpit', 'roof', 'rear']);
+
+/**
+ * The two "classic" views, on a switch of their own: out of the car, and back down
+ * the road behind you.
+ *
+ * They are already in VIEWS and still turn up in the ordinary camera cycle - this is
+ * a second, shorter way round the two that matter when you are actually racing
+ * somebody, so you can look behind and get back to driving without stepping through
+ * the bird's-eye on the way.
+ */
+export const CLASSIC_VIEWS = ['cockpit', 'rear'];
 
 export class CameraRig {
   constructor(aspect = 16 / 9) {
@@ -50,6 +75,25 @@ export class CameraRig {
     this.viewIndex = (this.viewIndex + 1) % VIEWS.length;
     this.blend = 0;
     return this.view;
+  }
+
+  /**
+   * The classic-view switch (spec: one key per player).
+   *
+   * Already on a classic view: step to the next one, so the key toggles between the
+   * cockpit and the mirror. On anything else: go straight to the cockpit, so the key
+   * always has the same meaning from wherever you happen to be - one press puts you
+   * in the car, the next shows you who is behind.
+   *
+   * @returns the view now in use
+   */
+  cycleClassicView() {
+    const at = CLASSIC_VIEWS.indexOf(this.view);
+    const next = at < 0
+      ? CLASSIC_VIEWS[0]
+      : CLASSIC_VIEWS[(at + 1) % CLASSIC_VIEWS.length];
+    this.setView(next);
+    return next;
   }
 
   setView(name) {
@@ -124,8 +168,8 @@ export class CameraRig {
       this.target.copy(this._t);
       this.initialised = true;
     } else {
-      // Cockpit and roof are rigidly attached; the others trail the car slightly.
-      const rigid = this.view === 'cockpit' || this.view === 'roof';
+      // Some views are rigidly attached; the others trail the car slightly.
+      const rigid = RIGID_VIEWS.has(this.view);
       const followPos = rigid ? 1 : 1 - Math.pow(0.0015, dt);
       const followTgt = rigid ? 1 : 1 - Math.pow(0.0005, dt);
       this.position.lerp(this._p, this.blend < 1 ? 1 : followPos);
@@ -148,9 +192,16 @@ export class CameraRig {
     this.camera.up.copy(this.smoothUp).normalize();
     this.camera.lookAt(this.target);
 
-    // A touch of extra field of view at speed sells the sensation without any
-    // artificial effects.
-    const targetFov = this.view === 'bird' ? 50 : 58 + Math.min(1, speed / 95) * 12;
+    /* A touch of extra field of view at speed sells the sensation without any
+     * artificial effects.
+     *
+     * Looking behind takes a fixed, wider angle instead. Widening with speed is what
+     * makes a forward view feel fast, but the same trick pointed backwards just makes
+     * a car that is catching you appear to fall away - and the extra width is worth
+     * having in its own right, because the car about to pass you is rarely directly
+     * behind. */
+    const targetFov = this.view === 'bird' ? 50
+      : (this.view === 'rear' ? 72 : 58 + Math.min(1, speed / 95) * 12);
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 3);
     this.camera.updateProjectionMatrix();
   }

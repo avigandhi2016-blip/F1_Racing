@@ -72,9 +72,15 @@ function pointer(target, type, x, y, id = 1) {
   log(tookMobile, 'Mobile can be tapped', 'tapped the Mobile card');
 
   await until(() => count('.mode-card') > 0, 400);
+  /* What matters is that no SHARED race is offered on a phone - one screen and one
+   * pair of thumbs - not how many cards there happen to be, which grows every time
+   * something else is added to the menu. */
   const modeCards = count('.mode-card');
-  log(modeCards === 2 && game.device === 'mobile', 'mobile mode is one player',
-    `${modeCards} cards (start racing, change device), device "${game.device}"`);
+  const titles = [...document.querySelectorAll('.mode-card .card-title')]
+    .map((e) => e.textContent);
+  const shared = titles.filter((t) => /ds*Players/.test(t));
+  log(!shared.length && game.device === 'mobile', 'mobile mode is one player',
+    `${modeCards} cards (${titles.join(', ')}), device "${game.device}"`);
   log(document.body.classList.contains('mobile-mode'), 'the page switches to mobile mode',
     'body carries the mobile-mode class, so scrolling and zooming are off');
 

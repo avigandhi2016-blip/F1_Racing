@@ -13,6 +13,61 @@ import { EVENT, SNAPSHOT_STRIDE } from '../race/raceState.js';
 
 export const REPLAY_DURATION = 60;
 
+/* ------------------------- posing from snapshots -------------------- */
+
+/**
+ * Puts every car where it was at a given moment of the race, interpolating between
+ * the two snapshots either side of it.
+ *
+ * Shared by the highlights reel and by Movie mode, which want exactly the same thing
+ * from different moments - the reel from inside its current clip, the movie from
+ * wherever the player has scrubbed to. One copy, so the two can never drift apart.
+ *
+ * @param dt how much time the picture advanced by, used only to roll the wheels at a
+ *           rate that matches what is on screen. Negative while rewinding.
+ */
+export function poseCarsAt(race, snapshots, t, dt = 1 / 60) {
+  const snaps = snapshots;
+  if (!snaps.length) return;
+
+  // Snapshots are evenly spaced, so jump straight to roughly the right one.
+  const rate = snaps.length > 1
+    ? (snaps[snaps.length - 1].t - snaps[0].t) / (snaps.length - 1) : 1;
+  let i = Math.max(0, Math.min(snaps.length - 1, Math.round((t - snaps[0].t) / rate)));
+  while (i > 0 && snaps[i].t > t) i--;
+  while (i < snaps.length - 2 && snaps[i + 1].t < t) i++;
+
+  const a = snaps[i];
+  const b = snaps[Math.min(snaps.length - 1, i + 1)];
+  const span = b.t - a.t;
+  const f = span > 1e-6 ? Math.max(0, Math.min(1, (t - a.t) / span)) : 0;
+
+  race.cars.forEach((car, ci) => {
+    const o = ci * SNAPSHOT_STRIDE;
+    const v = car.vehicle;
+    v.x = a.frame[o] + (b.frame[o] - a.frame[o]) * f;
+    v.y = a.frame[o + 1] + (b.frame[o + 1] - a.frame[o + 1]) * f;
+    v.z = a.frame[o + 2] + (b.frame[o + 2] - a.frame[o + 2]) * f;
+
+    // Yaw needs shortest-arc interpolation or cars snap round at +/-pi.
+    const y0 = a.frame[o + 3], y1 = b.frame[o + 3];
+    let d = y1 - y0;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    v.yaw = y0 + d * f;
+
+    const speed = a.frame[o + 4] + (b.frame[o + 4] - a.frame[o + 4]) * f;
+    v.u = speed; v.v = 0; v.r = 0;
+    v.steer = a.frame[o + 5] + (b.frame[o + 5] - a.frame[o + 5]) * f;
+    v.rpm = a.frame[o + 6] + (b.frame[o + 6] - a.frame[o + 6]) * f;
+    // Wheels turn with the picture: faster when it is running fast, backwards when
+    // it is being rewound, and not at all while it is paused.
+    v.wheelSpin += (speed / 0.36) * dt;
+    car.position = Math.round(a.frame[o + 7]);
+    car.lapsCompleted = Math.round(a.frame[o + 8]);
+  });
+}
+
 /** How much of the run-up and aftermath each kind of moment needs, in seconds. */
 const CLIP_WINDOW = {
   [EVENT.SPIN_OFF]:      { pre: 2.6, post: 3.6 },
@@ -258,44 +313,7 @@ export class ReplayManager {
   applyPose() {
     const clip = this.currentClip;
     if (!clip) return;
-    const t = clip.start + this.clipTime;
-    const snaps = this.snapshots;
-    if (!snaps.length) return;
-
-    // Snapshots are evenly spaced, so jump straight to roughly the right one.
-    const rate = snaps.length > 1
-      ? (snaps[snaps.length - 1].t - snaps[0].t) / (snaps.length - 1) : 1;
-    let i = Math.max(0, Math.min(snaps.length - 1, Math.round((t - snaps[0].t) / rate)));
-    while (i > 0 && snaps[i].t > t) i--;
-    while (i < snaps.length - 2 && snaps[i + 1].t < t) i++;
-
-    const a = snaps[i];
-    const b = snaps[Math.min(snaps.length - 1, i + 1)];
-    const span = b.t - a.t;
-    const f = span > 1e-6 ? Math.max(0, Math.min(1, (t - a.t) / span)) : 0;
-
-    this.race.cars.forEach((car, ci) => {
-      const o = ci * SNAPSHOT_STRIDE;
-      const v = car.vehicle;
-      v.x = a.frame[o] + (b.frame[o] - a.frame[o]) * f;
-      v.y = a.frame[o + 1] + (b.frame[o + 1] - a.frame[o + 1]) * f;
-      v.z = a.frame[o + 2] + (b.frame[o + 2] - a.frame[o + 2]) * f;
-
-      // Yaw needs shortest-arc interpolation or cars snap round at +/-pi.
-      let y0 = a.frame[o + 3], y1 = b.frame[o + 3];
-      let d = y1 - y0;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
-      v.yaw = y0 + d * f;
-
-      const speed = a.frame[o + 4] + (b.frame[o + 4] - a.frame[o + 4]) * f;
-      v.u = speed; v.v = 0; v.r = 0;
-      v.steer = a.frame[o + 5] + (b.frame[o + 5] - a.frame[o + 5]) * f;
-      v.rpm = a.frame[o + 6] + (b.frame[o + 6] - a.frame[o + 6]) * f;
-      v.wheelSpin += (speed / 0.36) * (1 / 60);
-      car.position = Math.round(a.frame[o + 7]);
-      car.lapsCompleted = Math.round(a.frame[o + 8]);
-    });
+    poseCarsAt(this.race, this.snapshots, clip.start + this.clipTime);
   }
 
   /** Text for the caption strip: what this moment is and who it belongs to. */

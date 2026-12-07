@@ -1,3 +1,5 @@
+import { aiCoolingEffort } from '../race/temperature.js';
+
 /**
  * AI driver (Product Spec section 9).
  *
@@ -130,6 +132,10 @@ export class AIDriver {
     if (this.mistake?.type === 'overdrive') pace *= 1.11;
     // Give up a little pace when running off the ideal line - less grip available.
     if (Math.abs(this.passOffset) > 1.5) pace *= 0.985;
+    // Looking after a hot engine: a running-hot car drives a little under its best
+    // pace, and lifts before the end of the straights (below), until it cools.
+    const cooling = aiCoolingEffort(this.car.temperature?.temp ?? 0);
+    pace *= 1 - 0.05 * cooling;
 
     let targetSpeed = track.lineAtS(loc.s + Math.min(18, speed * 0.25)).v * pace;
 
@@ -148,6 +154,11 @@ export class AIDriver {
     const err = targetSpeed - speed;
     if (err > 0) {
       this.input.throttle = Math.min(1, 0.25 + err * 0.30);
+      // Lift and coast: near the top of the straight, short-shift and ease off. Costs
+      // little time and takes load - and heat - out of the engine.
+      if (cooling > 0 && speed > targetSpeed * 0.9) this.input.throttle *= 1 - 0.55 * cooling;
+      // And short-shift everywhere: never the last of the throttle while it is hot.
+      if (cooling > 0) this.input.throttle = Math.min(this.input.throttle, 1 - 0.35 * cooling);
       this.input.brake = 0;
     } else {
       this.input.throttle = 0;

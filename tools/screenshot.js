@@ -22,22 +22,25 @@ import { Hud } from '../src/ui/hud.js';
 const params = new URLSearchParams(location.search);
 const trackId = params.get('t') || TRACKS[0].id;
 const warm = Number(params.get('warm') ?? 30);
+// ?time=day|evening|night, and ?driver=<id> for whose car the cameras follow.
+const timeOfDay = params.get('time') || 'day';
+const driverId = params.get('driver') || 'verstappen';
 const CELL_W = 720, CELL_H = 430;
 
 const track = new Track(findTrack(trackId));
 const scene = new THREE.Scene();
-const env = buildEnvironment(track, scene, null);
-buildTrackMeshes(track, scene);
+const env = buildEnvironment(track, scene, null, timeOfDay);
+buildTrackMeshes(track, scene, { timeOfDay });
 
 // ?pit=1 runs the race on until the player car is stopped in its pit box, so the
 // tyre change can be looked at.
 const wantPit = params.get('pit') === '1';
 const race = new RaceState(track, {
   mode: 1, laps: wantPit ? 10 : 5,
-  players: [{ driverId: 'verstappen' }], onEvent: () => {},
+  players: [{ driverId }], onEvent: () => {},
 });
 const models = race.cars.map((car) => {
-  const m = buildCar(car.team, car.driver);
+  const m = buildCar(car.team, car.driver, { timeOfDay });
   scene.add(m.group);
   return m;
 });
@@ -76,7 +79,8 @@ hud.addMessage('Pit lane - new tyres', 3, { tone: 'warn' });
 for (let i = 0; i < 20; i++) hud.update(0.016);
 
 // Point the sun at the player so shadows land where we are looking.
-env.sun.position.set(player.vehicle.x + 220, player.vehicle.y + 380, player.vehicle.z + 140);
+const [ox, oy, oz] = env.sun.userData.offset || [220, 380, 140];
+env.sun.position.set(player.vehicle.x + ox, player.vehicle.y + oy, player.vehicle.z + oz);
 env.sun.target.position.set(player.vehicle.x, player.vehicle.y, player.vehicle.z);
 env.sun.target.updateMatrixWorld();
 

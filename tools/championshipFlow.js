@@ -14,6 +14,8 @@
  */
 import '../src/main.js';
 import { Championship } from '../src/championship.js';
+import { TRACKS } from '../src/data/tracks.js';
+import { TEAMS } from '../src/data/teams.js';
 
 const report = document.getElementById('report');
 const lines = [];
@@ -97,16 +99,17 @@ async function choose(cardSel, title) {
 
   // Driver select comes next.
   await until(() => count('.driver-card') > 0, 300);
-  log(count('.driver-card') === 14, 'driver select still lists all 14 drivers',
+  log(count('.driver-card') === TEAMS.length * 2, 'driver select lists every driver',
     `${count('.driver-card')} driver cards`);
-  press('ArrowDown');                                 // off the steering row
+  // Walk past the steering row and the penalty checklist to the first driver.
+  for (let i = 0; i < 40 && !document.querySelector('.driver-card.focused'); i++) press('ArrowRight');
   press('Enter');                                     // take a driver
 
   // Season setup: race length, the calendar, and the start button.
   await until(() => count('.calendar-item') > 0, 300);
-  log(count('.calendar-item') === 9, 'the season setup shows all nine rounds',
+  log(count('.calendar-item') === TRACKS.length, 'the season setup shows every round',
     `${count('.calendar-item')} circuits listed`);
-  const lengths = count('.setting-option');
+  const lengths = count('.setting-option:not(.event-time)');
   log(lengths === 4, 'a season offers 3, 5, 7 and 10 laps but not practice',
     `${lengths} race lengths`);
 
@@ -123,18 +126,22 @@ async function choose(cardSel, title) {
     : 'the race never started');
   if (!race) { finish(); return; }
 
-  log(!!champ && champ.round === 1 && champ.total === 9, 'the season knows where it is',
+  log(!!champ && champ.round === 1 && champ.total === TRACKS.length, 'the season knows where it is',
     champ ? `round ${champ.round} of ${champ.total}, ${champ.laps} laps a race` : 'no season on the game');
 
-  log(race.laps === 3 && race.pitLap === 2, 'the 3-lap race pits on lap 2',
-    `${race.laps} laps, pit stop on lap ${race.pitLap}`);
+  // Stops are a team matter now: each car carries its own plan rather than the whole
+  // field coming in together on one lap.
+  const planned = race.cars.map((car) => car.pitPlan.length);
+  log(race.laps === 3 && race.hasPitStops && Math.max(...planned) >= 1,
+    'the 3-lap race has pit stops, planned per team',
+    `${race.laps} laps, ${Math.min(...planned)}-${Math.max(...planned)} stops across the field`);
 
   log(champ.nextTrackId === game.track.def.id, 'round 1 is the first circuit on the calendar',
     `${game.track.name} (${champ.nextTrackId})`);
 
   // The season must already be on disk, so closing the window now loses nothing.
   const saved = Championship.from(game.store.championship());
-  log(!!saved && saved.laps === 3 && saved.total === 9,
+  log(!!saved && saved.laps === 3 && saved.total === TRACKS.length,
     'the season is saved before a wheel is turned',
     saved ? `${saved.total} rounds of ${saved.laps} laps waiting in storage` : 'nothing saved');
 

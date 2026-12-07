@@ -15,7 +15,7 @@ import * as THREE from '../../vendor/three.module.js';
 /* --------------------------- merge helper -------------------------- */
 
 /** Concatenates geometries into one, baking each part's transform and colour. */
-function mergeParts(parts) {
+export function mergeParts(parts) {
   let vertexCount = 0, indexCount = 0;
   for (const p of parts) {
     const g = p.geo;
@@ -150,7 +150,10 @@ const HALF_TRACK = 0.86;
 /**
  * @returns {{ group, wheels, anchors, setSteer, roll, setVisible }}
  */
-export function buildCar(team, driver) {
+export function buildCar(team, driver, options = {}) {
+  // 'day' | 'evening' | 'night' - the event time, which decides how much the car has
+  // to help itself be seen. See EVENT_TIMES in track/trackMesh.js.
+  const timeOfDay = options.timeOfDay || 'day';
   const primary = team.primary;
   const secondary = team.secondary;
   const accent = team.accent;
@@ -224,11 +227,47 @@ export function buildCar(team, driver) {
   const bodyMat = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: 0.36, metalness: 0.18,
   });
+  /* Under floodlights a dark livery all but disappears against dark asphalt, so at
+   * night (and a little at dusk) the paint gives back some light of its own - the
+   * way a real car glints under the circuit lights - and stays readable. */
+  if (timeOfDay !== 'day') {
+    // A near-black livery has nothing to give back, so it glints in its metallic
+    // accent colour instead.
+    const paint = new THREE.Color(primary);
+    const dark = paint.r + paint.g + paint.b < 0.12;
+    bodyMat.emissive = dark ? new THREE.Color(accent).multiplyScalar(0.6) : paint;
+    bodyMat.emissiveIntensity = timeOfDay === 'night' ? 0.28 : 0.08;
+  }
   const body = new THREE.Mesh(bodyGeo, bodyMat);
   body.castShadow = true;
 
   const group = new THREE.Group();
   group.add(body);
+
+  /* The rear rain light under the wing, as every car carries. Lit brighter in the
+   * evening and at night, so the car in front is always easy to pick out. */
+  const rearLight = new THREE.Mesh(
+    new THREE.BoxGeometry(0.22, 0.10, 0.04),
+    new THREE.MeshBasicMaterial({
+      color: timeOfDay === 'day' ? 0x8a1010 : 0xff2a2a,
+    })
+  );
+  rearLight.position.set(0, 0.62, -2.56);
+  rearLight.name = 'rear-light';
+  group.add(rearLight);
+  if (timeOfDay === 'night') {
+    // A soft glow card behind the lamp, cheaper than a real light per car.
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.40, 0.20),
+      new THREE.MeshBasicMaterial({
+        color: 0xff3030, transparent: true, opacity: 0.30,
+        depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      })
+    );
+    glow.position.set(0, 0.62, -2.585);
+    glow.name = 'rear-glow';
+    group.add(glow);
+  }
 
   /* --- wheels --- */
   const tyreGeo = new THREE.CylinderGeometry(WHEEL_R, WHEEL_R, 0.42, 16);
@@ -278,6 +317,10 @@ export function buildCar(team, driver) {
     bird: { pos: new THREE.Vector3(0, 30, -10), look: new THREE.Vector3(0, 0, 8) },
     // Close enough that the car fills a good part of the frame.
     chase: { pos: new THREE.Vector3(0, 1.95, -6.6), look: new THREE.Vector3(0, 1.05, 12) },
+    // Looking back over your own engine cover, to see who is behind. Set high and a
+    // little forward of the airbox so the rear wing sits low in the frame rather
+    // than filling it - the whole point of the view is the road behind, not the car.
+    rear: { pos: new THREE.Vector3(0, 1.72, 0.55), look: new THREE.Vector3(0, 0.85, -30) },
   };
 
   return {
@@ -376,6 +419,78 @@ export function teamBadgeCanvas(team, size = 96) {
       ctx.lineTo(S * 0.70, S * 0.38);
       ctx.lineTo(S * 0.92, S * 0.82);
       ctx.closePath(); ctx.fill();
+      break;
+    case 'wings': {
+      // A pair of swept wings either side of a bar, drawn in code.
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * S * 0.06, S * 0.50);
+        ctx.quadraticCurveTo(cx + side * S * 0.24, S * 0.30, cx + side * S * 0.44, S * 0.32);
+        ctx.lineTo(cx + side * S * 0.36, S * 0.42);
+        ctx.lineTo(cx + side * S * 0.40, S * 0.44);
+        ctx.lineTo(cx + side * S * 0.30, S * 0.52);
+        ctx.lineTo(cx + side * S * 0.33, S * 0.55);
+        ctx.quadraticCurveTo(cx + side * S * 0.18, S * 0.62, cx + side * S * 0.06, S * 0.60);
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.fillStyle = team.secondary;
+      ctx.fillRect(cx - S * 0.06, S * 0.44, S * 0.12, S * 0.16);
+      break;
+    }
+    case 'wmark':
+      // A bold zig-zag "W" chevron.
+      ctx.lineWidth = S * 0.10;
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      ctx.moveTo(S * 0.14, S * 0.28);
+      ctx.lineTo(S * 0.32, S * 0.74);
+      ctx.lineTo(S * 0.50, S * 0.40);
+      ctx.lineTo(S * 0.68, S * 0.74);
+      ctx.lineTo(S * 0.86, S * 0.28);
+      ctx.strokeStyle = team.primary;
+      ctx.stroke();
+      ctx.lineWidth = S * 0.035;
+      ctx.strokeStyle = team.secondary;
+      ctx.stroke();
+      break;
+    case 'crest': {
+      // A tall pointed shield split into quarters, with a bright chevron across it.
+      ctx.beginPath();
+      ctx.moveTo(S * 0.24, S * 0.14);
+      ctx.lineTo(S * 0.76, S * 0.14);
+      ctx.lineTo(S * 0.72, S * 0.62);
+      ctx.lineTo(cx, S * 0.90);
+      ctx.lineTo(S * 0.28, S * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = team.secondary; ctx.fill();
+      ctx.save(); ctx.clip();
+      ctx.fillStyle = team.primary;
+      ctx.fillRect(S * 0.24, S * 0.14, S * 0.26, S * 0.30);
+      ctx.fillRect(cx, S * 0.44, S * 0.26, S * 0.50);
+      ctx.restore();
+      ctx.strokeStyle = team.secondary;
+      ctx.lineWidth = S * 0.04;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(S * 0.30, S * 0.36); ctx.lineTo(cx, S * 0.52); ctx.lineTo(S * 0.70, S * 0.36);
+      ctx.lineWidth = S * 0.06;
+      ctx.stroke();
+      break;
+    }
+    case 'blades':
+      // Three red blades slanting forward, over a grey bar.
+      ctx.fillStyle = team.primary;
+      ctx.fillRect(S * 0.12, S * 0.66, S * 0.76, S * 0.10);
+      ctx.fillStyle = team.secondary;
+      for (let i = 0; i < 3; i++) {
+        const x0 = S * (0.16 + i * 0.24);
+        ctx.beginPath();
+        ctx.moveTo(x0, S * 0.60);
+        ctx.lineTo(x0 + S * 0.10, S * 0.22);
+        ctx.lineTo(x0 + S * 0.20, S * 0.22);
+        ctx.lineTo(x0 + S * 0.10, S * 0.60);
+        ctx.closePath(); ctx.fill();
+      }
       break;
     default: // ridge
       ctx.beginPath();
@@ -487,5 +602,93 @@ export function driverPortraitCanvas(team, driver, size = 128) {
   ctx.ellipse(S * 0.5, S * 0.56, S * 0.30, S * 0.33, 0, 0, 7);
   ctx.stroke();
 
+  return c;
+}
+
+/**
+ * A small top-down picture of an F1 car, drawn in code like everything else here
+ * (spec section 14: nothing traced from or copied off a real car).
+ *
+ * Used to put a car beside a track record. Deliberately a plan view rather than a
+ * side one: from above a Formula 1 car is unmistakable - the narrow nose, the wide
+ * front wing, the four wheels outside the body - in a way a silhouette from the side
+ * is not, and it reads at sixty pixels across.
+ *
+ * @param colours { primary, secondary, accent } - a team's, or the game's own
+ */
+export function f1CarCanvas(width = 96, colours = {}) {
+  const primary = colours.primary || '#ffd34d';
+  const secondary = colours.secondary || '#eef2f6';
+  const accent = colours.accent || '#0b1016';
+
+  const c = document.createElement('canvas');
+  // Roughly the proportions of the real thing: about two and a half times as long as
+  // it is wide.
+  const height = Math.round(width * 2.1);
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d');
+
+  const W = width, H = height;
+  const cx = W / 2;
+  const u = W / 100;                       // one unit = a hundredth of the width
+
+  const tyre = (x, y, w, h) => {
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - h / 2, w, h, Math.min(w, h) * 0.28);
+    ctx.fill();
+  };
+
+  /* --- wings, widest parts of the car --- */
+  ctx.fillStyle = secondary;
+  ctx.beginPath();
+  ctx.roundRect(cx - 44 * u, 4 * u, 88 * u, 10 * u, 3 * u);      // front wing
+  ctx.fill();
+  ctx.beginPath();
+  ctx.roundRect(cx - 34 * u, H - 18 * u, 68 * u, 12 * u, 3 * u); // rear wing
+  ctx.fill();
+
+  /* --- wheels, outside the body as they are on an open-wheel car --- */
+  const frontY = 22 * u, rearY = H - 34 * u;
+  for (const side of [-1, 1]) {
+    tyre(cx + side * 38 * u, frontY, 15 * u, 26 * u);
+    tyre(cx + side * 40 * u, rearY, 19 * u, 30 * u);
+  }
+
+  /* --- body: a long spear from the nose back to the engine cover --- */
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(cx, 8 * u);                       // nose tip
+  ctx.lineTo(cx + 9 * u, 34 * u);
+  ctx.lineTo(cx + 13 * u, 62 * u);             // sidepod shoulder
+  ctx.lineTo(cx + 15 * u, H - 44 * u);
+  ctx.lineTo(cx + 10 * u, H - 14 * u);
+  ctx.lineTo(cx - 10 * u, H - 14 * u);
+  ctx.lineTo(cx - 15 * u, H - 44 * u);
+  ctx.lineTo(cx - 13 * u, 62 * u);
+  ctx.lineTo(cx - 9 * u, 34 * u);
+  ctx.closePath();
+  ctx.fill();
+
+  // Sidepods, the wide part either side of the driver.
+  ctx.beginPath();
+  ctx.roundRect(cx - 26 * u, 62 * u, 52 * u, (H - 44 * u) - (62 * u), 5 * u);
+  ctx.fill();
+
+  /* --- cockpit and halo, the two details that say "modern F1" --- */
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.ellipse(cx, 58 * u, 8 * u, 12 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = secondary;
+  ctx.lineWidth = 2.4 * u;
+  ctx.beginPath();
+  ctx.arc(cx, 58 * u, 10.5 * u, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.stroke();
+
+  // A stripe down the engine cover, so the car reads as liveried rather than plain.
+  ctx.fillStyle = secondary;
+  ctx.fillRect(cx - 2.5 * u, 74 * u, 5 * u, (H - 26 * u) - (74 * u));
   return c;
 }

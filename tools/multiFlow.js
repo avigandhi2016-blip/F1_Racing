@@ -15,6 +15,7 @@
 import '../src/main.js';
 import { viewportSize } from '../src/ui/layout.js';
 import { PLAYER_KEYS } from '../src/input.js';
+import { TEAMS } from '../src/data/teams.js';
 
 const players = Math.max(3, Math.min(4, Number(new URLSearchParams(location.search).get('p') || 4)));
 
@@ -110,8 +111,8 @@ function key(type, k) {
       : 'the race never started');
   if (!race) { finish(); return; }
 
-  log(race.players.length === players && race.cars.length === 14,
-    'the grid is still 14 cars', `${players} human, ${14 - players} AI`);
+  log(race.players.length === players && race.cars.length === TEAMS.length * 2,
+    'the grid is still full', `${players} human, ${TEAMS.length * 2 - players} AI`);
 
   /* --- everybody is looking where they were told they would be --- */
   const vps = game.computeViewports(players);

@@ -20,6 +20,27 @@
   <!-- Menus and results are plain DOM -->
   <div id="ui"></div>
 
+  <!-- The corner buttons. They live outside #ui because every screen rebuilds #ui
+       from nothing, and these have to outlast the screens and be there mid-race. -->
+  <div id="corner-controls" class="corner-controls">
+    <button id="back-button" class="corner-button hidden"
+            title="Back one page" aria-label="Back one page">‹</button>
+    <button id="home-button" class="corner-button hidden"
+            title="Back to the start" aria-label="Back to the start">⌂</button>
+    <button id="pause-button" class="corner-button hidden"
+            title="Pause" aria-label="Pause">❚❚</button>
+    <button id="gear" class="corner-button gear-button hidden"
+            title="Settings" aria-label="Settings">⚙</button>
+  </div>
+
+  <!-- Movie mode's transport bar. Real buttons, so it works with a thumb on a
+       phone as well as with the keyboard. Filled in by src/ui/movieBar.js. -->
+  <div id="movie-bar" class="movie-bar hidden"></div>
+
+  <!-- Account settings: sits over whatever menu is showing, so nobody loses
+       their place. -->
+  <div id="modal" class="hidden"></div>
+
   <div id="corner-help">M mutes the sound</div>
 
   <!-- Only ever seen in mobile mode, and only while the phone is upright. -->

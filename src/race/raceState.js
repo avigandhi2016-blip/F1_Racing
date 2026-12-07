@@ -1,13 +1,16 @@
 /**
  * Race State Manager (Product Spec sections 5, 10, 11, 13).
  *
- * Owns the 14 entries, steps the physics at a fixed timestep, counts laps, ranks
+ * Owns the 22 entries, steps the physics at a fixed timestep, counts laps, ranks
  * the field, resolves car-to-car and barrier contact, keeps every statistic the
  * results screen needs, and records the replay event snapshots.
  */
 import { Vehicle, SURFACE_GRIP, SURFACE_DRAG, ASSIST_PRESETS, playerAssist } from '../physics/vehicle.js';
 import { AIDriver } from '../ai/aiDriver.js';
 import { fieldWithCustoms } from '../data/teams.js';
+import { planPitStops, stopSecondsFor } from './pitStrategy.js';
+import { Stewards, penaltyState, TRACK_LIMIT_MARGIN } from './penalties.js';
+import { temperatureState, updateTemperature } from './temperature.js';
 
 export const PHYSICS_DT = 1 / 120;
 const SNAPSHOT_HZ = 20;
@@ -33,13 +36,13 @@ export const STRANDED_DISTANCE = 8;
  */
 export const RACE_LENGTHS = [
   {
-    laps: 1, pitLap: null, practice: true,
+    laps: 1, stops: 0, practice: true,
     name: 'Practice', blurb: 'One lap on your own, no other cars',
   },
-  { laps: 3, pitLap: 2, name: '3 laps', blurb: 'Quick - pit stop on lap 2' },
-  { laps: 5, pitLap: null, name: '5 laps', blurb: 'Short - no pit stop' },
-  { laps: 7, pitLap: 6, name: '7 laps', blurb: 'Pit stop on lap 6' },
-  { laps: 10, pitLap: 5, name: '10 laps', blurb: 'Pit stop on lap 5' },
+  { laps: 3, stops: 1, name: '3 laps', blurb: 'Quick - pit stop on lap 2' },
+  { laps: 5, stops: 0, name: '5 laps', blurb: 'Short - no pit stop' },
+  { laps: 7, stops: 1, name: '7 laps', blurb: 'One stop, with racing either side of it' },
+  { laps: 10, stops: 1, name: '10 laps', blurb: 'Full length - one stop, and tyres that wear' },
 ];
 
 export const DEFAULT_RACE_LENGTH = 5;
@@ -53,10 +56,92 @@ const TYRE_WEAR_PER_LAP = 0.016;   // 1.6% of grip a lap
 const TYRE_WEAR_FLOOR = 0.90;      // never worse than 10% down
 
 export const PIT = {
+  /** Still out on the circuit, slowing for the pit entry. */
+  APPROACH: 'approach',
   ENTERING: 'entering',
   STOPPED: 'stopped',
   LEAVING: 'leaving',
 };
+
+/* ---------------------------- the pit lane -------------------------- */
+
+/**
+ * How quickly a steering key moves the car across the pit lane, in metres a second.
+ *
+ * Deliberately unhurried. The lane is seven metres wide and the whole of it is
+ * covered in about two seconds, which is enough to pick a line and to move over for
+ * somebody pulling out, without being twitchy at a speed this low.
+ */
+const PIT_STEER_RATE = 3.4;
+
+/** Metres from the pit wall and the box line a car keeps for itself. */
+const PIT_CAR_HALF_WIDTH = 1.15;
+
+/**
+ * How far before the box the game starts taking the line back, and how far after it
+ * the car is handed back to the driver on the way out.
+ *
+ * The crew are standing in one place, so the last stretch into the box is not a
+ * matter of opinion: whatever line the driver has chosen down the lane, the car is
+ * eased across onto its own mark and arrives square on it.
+ */
+const PIT_BOX_PULL = 36;
+/**
+ * The car aims at its box from here on, and the last stretch is deliberately spare:
+ * a car follows the line it is given a couple of metres late, so the aim has to
+ * arrive at the mark before the car does or it stops just short of it.
+ */
+const PIT_BOX_SETTLED = 14;
+const PIT_REJOIN = 26;
+
+/** Fastest the ease onto the mark may shuffle a car, so it never looks like a jump. */
+const PIT_EASE_SPEED = 5;
+
+/** The most a pit-lane wall may move a car in one step. A wall nudges; it never throws. */
+const PIT_WALL_NUDGE = 0.5;
+
+/**
+ * The gap in the fast lane a car waits for before pulling out of its box, in metres
+ * behind and ahead, and the longest it will ever wait.
+ *
+ * A whole field pits on the same lap, so the first car to be released is being
+ * released into thirteen others still streaming past on their way to their own
+ * boxes. Pull out into that and the two of them wedge together in a lane with no
+ * room to get round - and a car stuck in the pit lane is properly stuck, because
+ * the marshals do not come into the pits. So the crew hold the car, exactly as a
+ * real crew do, until there is somewhere to go.
+ */
+const PIT_MERGE_BEHIND = 26;
+const PIT_MERGE_AHEAD = 7;
+const PIT_MERGE_MAX_WAIT = 4;
+/*
+ * A player is never held at all. The crew drop the car and it goes: nobody is kept
+ * sitting in their box, or kept from leaving the lane, because another car is coming.
+ * What makes that safe is that cars in the pit lane do not collide with one another,
+ * nor with cars out on the circuit (see resolveCarContacts), and a car that has just
+ * rejoined is given PIT_REJOIN_GRACE seconds to get up to speed before contact with
+ * the circuit traffic comes back - so it can neither wedge in the lane nor be
+ * blocked at the exit.
+ */
+const PIT_REJOIN_GRACE = 2.0;
+
+/**
+ * How far before the pit entry a car starts slowing down, and how hard it brakes.
+ *
+ * This is the difference between a pit lane that works and one that only looks like
+ * it does. Scrubbing off two hundred kilometres an hour takes about a hundred and
+ * fifty metres, and if that happens after the car has turned into the lane then
+ * nothing else in the lane can work: the car cannot follow the line it is given
+ * while it is braking that hard, so the driver's steering does nothing, the car
+ * arrives beside its box instead of on it, and it is doing well over the pit limit
+ * the whole time it is between the white lines.
+ *
+ * So the braking is done where a real driver does it - out on the circuit, on the
+ * run down to the entry. The car crosses into the lane already at the limit, and
+ * from there the steering is precise enough to be worth giving to anybody.
+ */
+const PIT_APPROACH = 190;
+const PIT_APPROACH_BRAKE = 20;   // m/s², a firm but unremarkable stop
 
 export const EVENT = {
   SPIN_OFF: 'SPIN_OFF',
@@ -65,6 +150,22 @@ export const EVENT = {
   CLOSE_BATTLE: 'CLOSE_BATTLE',
   FINISH_LINE: 'FINISH_LINE',
 };
+
+/**
+ * The sessions of a championship weekend (see Game.runWeekendChampionship).
+ *
+ * A session is not a race: every car is out on the circuit at once, spread round the
+ * lap, for a set time, chasing its best lap. When the clock runs out the chequered
+ * flag comes out, and each car's session ends as it next crosses the line - so a
+ * lap already under way when time runs out still counts, exactly as it does for real.
+ */
+export const SESSIONS = [
+  { id: 'p1', kind: 'practice', name: 'Practice 1', short: 'P1' },
+  { id: 'p2', kind: 'practice', name: 'Practice 2', short: 'P2' },
+  { id: 'p3', kind: 'practice', name: 'Practice 3', short: 'P3' },
+  { id: 'p4', kind: 'practice', name: 'Practice 4', short: 'P4' },
+  { id: 'q', kind: 'qualifying', name: 'Qualifying', short: 'Q' },
+];
 
 export const PHASE = {
   COUNTDOWN: 'countdown',
@@ -80,7 +181,7 @@ const BODY_RADIUS = 0.95;
 
 /* ------------------------------ entries ---------------------------- */
 
-function makeEntry(index, entry, isPlayer, playerIndex, steering) {
+function makeEntry(index, entry, isPlayer, playerIndex, steering, penalties = null) {
   const vehicle = new Vehicle({
     // Players steer through a keyboard and get a calmer, rate-limited wheel at the
     // sensitivity they chose; the AI turns a wheel and needs the car's full response.
@@ -122,12 +223,32 @@ function makeEntry(index, entry, isPlayer, playerIndex, steering) {
 
     // pit stops and tyres
     pitState: null,       // null | 'entering' | 'stopped' | 'leaving'
+    // Where across the fast lane this car is being steered, in metres either side of
+    // the middle. Positive is toward the circuit; the driver moves it, and it is
+    // wound back to nothing on the way into the box.
+    pitOffset: 0,
     pitTimer: 0,
+    // How long this team's crew take over a stop. Their own figure, so a stop with a
+    // quick team really is quicker than one with a slow team.
+    pitStopSeconds: stopSecondsFor(entry.team),
+    // Has this car stopped at all yet? The number of stops it OWES is pitPlan; this
+    // is only "has been in once", which the season report reads.
     hasPitted: false,
     pitStops: 0,
+    // The laps this car comes in on, decided before the lights go out from its
+    // team's average. Stops already made are counted off the front by pitStops.
+    pitPlan: [],
     pitTimeLost: 0,
     wheelChange: 0,       // 0..1, drives the wheels-off-wheels-on animation
     tyreAge: 0,           // laps on this set
+
+    // The stewards' notebook on this car: which penalties apply to it, the warnings
+    // it has had and the seconds it has been given. Only players have any switched
+    // on - see race/penalties.js.
+    penalty: penaltyState(isPlayer ? penalties : null),
+    // Seconds left in which a car that has just come out of the pits passes through
+    // other cars rather than being blocked by them.
+    pitGhost: 0,
 
     // transient
     wasSpinning: false,
@@ -149,25 +270,48 @@ export class RaceState {
     this.mode = options.mode;
     const length = raceLengthFor(options.laps ?? track.laps ?? DEFAULT_RACE_LENGTH);
     this.laps = length.laps;
-    // The lap on which every car must change tyres, or null for a short race.
-    this.pitLap = length.pitLap;
+    /* Whether this race has pit stops at all. HOW MANY and WHEN is no longer one
+     * number for the whole field - each car carries its own plan, worked out from its
+     * team's average and the length of the race. See race/pitStrategy.js. */
+    this.plannedStops = Math.max(0, length.stops || 0);
+    this.hasPitStops = this.plannedStops > 0 && this.laps > 1;
     // Practice: one lap with the circuit to yourself, for learning it.
     this.practice = !!length.practice;
     this.onEvent = options.onEvent || (() => {});
+    this.stewards = new Stewards(track, (e) => this.onEvent(e));
+
+    /* A practice or qualifying session rather than a race: { id, kind, name, duration }.
+     * No laps to run, no pit stops, no penalties - a clock, and a best lap each. */
+    this.session = options.session || null;
+    if (this.session) {
+      this.laps = Infinity;
+      this.plannedStops = 0;
+      this.hasPitStops = false;
+      this.practice = false;
+      this.sessionTimeLeft = this.session.duration;
+      this.flagOut = false;
+      this.flagTime = null;
+      // The longest anybody can need to finish a lap begun as the flag falls.
+      this.flagLapAllowance = Math.max(90, track.estimatedLapTime() * 1.6);
+    }
+    /* The starting grid in order, as driver ids, when it has been decided beforehand -
+     * by qualifying. Otherwise the grid is drawn up at random (assignGrid). */
+    this.gridOrder = Array.isArray(options.gridOrder) ? options.gridOrder : null;
 
     this.time = 0;
     this.phase = PHASE.COUNTDOWN;
-    this.countdown = 5.0;
+    // A session has no standing start: the cars are already out on the circuit.
+    this.countdown = this.session ? 0.01 : 5.0;
     this.finishOrder = [];
     this.events = [];
     this.snapshots = [];
     this.snapshotTimer = 0;
     this.accumulator = 0;
 
-    /* --- build the 14-car field --- */
+    /* --- build the 22-car field --- */
     //
     // A player may be driving a custom driver they have won. That driver takes a seat
-    // at their team, so the grid stays at 14, and it is only ever driven by the person
+    // at their team, so the grid stays at 22, and it is only ever driven by the person
     // whose prize it was - the AI pool is built from what is left after the players
     // have chosen, and a custom driver is always chosen.
     const customs = options.players.map((p) => p.custom).filter(Boolean);
@@ -183,7 +327,8 @@ export class RaceState {
 
     this.cars = [];
     playerEntries.forEach((e, i) => {
-      this.cars.push(makeEntry(this.cars.length, e, true, i, options.players[i].steering));
+      this.cars.push(makeEntry(this.cars.length, e, true, i, options.players[i].steering,
+        options.players[i].penalties));
     });
     // In practice you have the circuit to yourself, so the AI field is left out.
     if (!this.practice) {
@@ -191,7 +336,10 @@ export class RaceState {
         this.cars.push(makeEntry(this.cars.length, e, false, -1));
       });
     }
+    // Every car its own engine temperature, starting from this circuit's heat.
+    for (const car of this.cars) car.temperature = temperatureState(track.def);
     this.players = this.cars.filter((c) => c.isPlayer);
+    this.planPitStops();
 
     this.assignGrid();
     this.placeOnGrid();
@@ -209,6 +357,25 @@ export class RaceState {
    * Mixing it up puts fast drivers behind slower ones and creates real racing.
    */
   assignGrid() {
+    /* Qualifying decided it: the grid is that order, exactly, first to last - pole
+     * position is P1 on the grid. Anybody missing from the list (there should be
+     * nobody) lines up behind, in the order they were entered. */
+    if (this.gridOrder) {
+      const rank = (car) => {
+        const i = this.gridOrder.indexOf(car.driver.id);
+        return i < 0 ? this.gridOrder.length + car.index : i;
+      };
+      const grid = [...this.cars].sort((a, b) => rank(a) - rank(b));
+      grid.forEach((car, i) => {
+        car.gridPosition = i + 1;
+        car.position = i + 1;
+      });
+      this.grid = grid;
+      this.order = [...grid];
+      this.prevOrder = this.order.map((c) => c.index);
+      return;
+    }
+
     const order = [...this.cars].sort((a, b) => {
       const rate = (c) => c.driver.skill + c.driver.consistency * 0.3 + Math.random() * 1.6;
       return rate(b) - rate(a);
@@ -244,6 +411,7 @@ export class RaceState {
   }
 
   placeOnGrid() {
+    if (this.session) { this.placeForSession(); return; }
     const slots = this.track.startingGrid(this.cars.length);
     this.grid.forEach((car, i) => {
       const slot = slots[i];
@@ -254,6 +422,86 @@ export class RaceState {
       car.progress = car.loc.s;
       car.startS = car.loc.s;
     });
+  }
+
+  /**
+   * A session starts with the field spread out round the lap rather than bunched on
+   * the grid, the way cars leave the pits through a session at their own times - so
+   * everybody gets clear track for a flying lap. Each car starts behind the line, and
+   * its first crossing starts its timed laps.
+   */
+  placeForSession() {
+    const L = this.track.length;
+    const n = this.grid.length;
+    const spacing = Math.min(140, (L - 80) / Math.max(1, n));
+    this.grid.forEach((car, i) => {
+      const s = this.track.wrapS(this.track.startLineS - 40 - i * spacing);
+      const smp = this.track.sampleAtS(s);
+      const lat = this.track.lineAtS(s).offset;
+      car.vehicle.place(smp.x + smp.nx * lat, smp.y, smp.z + smp.nz * lat,
+        Math.atan2(smp.dx, smp.dz));
+      car.loc = this.track.locate(car.vehicle.x, car.vehicle.z);
+      car.prevS = car.loc.s;
+      car.maxSThisLap = 0;
+      car.progress = car.loc.s;
+      car.startS = car.loc.s;
+    });
+  }
+
+  /**
+   * The player calls it a day before the clock runs out. Their car is taken off the
+   * circuit - parked, so it neither moves nor gets in anybody's way - and the rest of
+   * the field carries on until the session ends, which the game then runs on without
+   * drawing it (see Game.runSessionToEnd). The field's times are real either way.
+   */
+  parkPlayers() {
+    for (const car of this.players) {
+      car.parked = true;
+      car.finished = true;
+      if (car.finishTime == null) car.finishTime = this.time;
+    }
+  }
+
+  /** Runs the session clock, shows the flag, and ends it once everyone is in. */
+  updateSessionClock(dt) {
+    if (!this.session || this.phase !== PHASE.RACING) return;
+    this.sessionTimeLeft = Math.max(0, this.sessionTimeLeft - dt);
+    if (!this.flagOut && this.sessionTimeLeft <= 0) {
+      this.flagOut = true;
+      this.flagTime = this.time;
+      this.onEvent({ type: 'sessionFlag' });
+    }
+    if (!this.flagOut) return;
+    // Everybody has crossed the line under the flag - or long enough has passed for
+    // any lap that was under way to have been finished.
+    if (this.cars.every((c) => c.finished)
+        || this.time - this.flagTime > this.flagLapAllowance) {
+      this.phase = PHASE.FINISHED;
+      this.onEvent({ type: 'sessionFinished' });
+    }
+  }
+
+  /**
+   * The classification of a session: everybody, fastest lap first. A car that never
+   * set a time goes to the back, in order of how far it got - which is still a real
+   * result, not a made-up one.
+   */
+  sessionResults() {
+    const ranked = [...this.cars].sort((a, b) => {
+      const ta = a.bestLap ?? Infinity, tb = b.bestLap ?? Infinity;
+      if (ta !== tb) return ta - tb;
+      return b.progress - a.progress;
+    });
+    const pole = ranked[0]?.bestLap ?? null;
+    return ranked.map((car, i) => ({
+      position: i + 1,
+      car,
+      driver: car.driver,
+      team: car.team,
+      bestLap: car.bestLap,
+      gap: car.bestLap != null && pole != null ? car.bestLap - pole : null,
+      laps: car.lapTimes.length,
+    }));
   }
 
   /* --------------------------- main update -------------------------- */
@@ -301,17 +549,25 @@ export class RaceState {
     for (const car of this.cars) {
       const v = car.vehicle;
       let input;
+      // Out of the session and parked: it does not move.
+      if (car.parked) continue;
 
-      const pitInput = racing ? this.updatePit(car, dt) : null;
+      /* Work out what the driver is asking for FIRST, then let the pit code take
+       * what it needs off them. It needs different things at different moments -
+       * only the speed on the run down to the entry, the speed and the line inside
+       * the lane - and it can only do that if it is handed the real controls rather
+       * than being asked before anybody has decided what they are.
+       *
+       * A car already in the lane is driven entirely by the pit code, so the AI is
+       * not consulted at all: it would spend the stop watching a car that has been
+       * stationary for three seconds and conclude it was stuck. */
+      const inLane = car.pitState && car.pitState !== PIT.APPROACH;
 
       if (!racing) {
         // Held on the grid. A player may rev the engine but cannot creep forward
         // or roll back down the hill before the lights go out.
         const rev = car.isPlayer ? (playerInputs[car.playerIndex]?.throttle || 0) : 0;
         input = { throttle: rev, brake: 1, steer: 0, handbrake: true };
-      } else if (pitInput) {
-        // The stop is driven for the player as well as the AI.
-        input = pitInput;
       } else if (car.finished) {
         // Slow down on the cool-down lap rather than vanishing.
         input = car.ai
@@ -320,26 +576,49 @@ export class RaceState {
         if (car.ai) input.throttle *= 0.5;
       } else if (car.isPlayer) {
         input = playerInputs[car.playerIndex] || { throttle: 0, brake: 0, steer: 0 };
+      } else if (inLane) {
+        input = { throttle: 0, brake: 0, steer: 0 };
       } else {
         input = car.ai.update(dt, this.cars, this);
       }
+
+      if (racing) input = this.updatePit(car, dt, input) || input;
 
       // Worn tyres give a little less grip - which is what makes a fresh set worth
       // the time the stop costs.
       const tyreGrip = Math.max(TYRE_WEAR_FLOOR, 1 - car.tyreAge * TYRE_WEAR_PER_LAP);
       // In the pit lane the surface is paved, wherever the car happens to be sitting.
-      const surface = car.pitState ? 'pit' : car.loc.surface;
+      // On the approach the car is still out on the circuit, so the circuit's own
+      // surface is what it is running on.
+      const surface = (car.pitState && car.pitState !== PIT.APPROACH)
+        ? 'pit' : car.loc.surface;
       const grip = (SURFACE_GRIP[surface] ?? 1) * tyreGrip;
       const drag = SURFACE_DRAG[surface] ?? 0;
+      // An overheating engine gives up power (race/temperature.js).
+      v.powerScale = car.temperature.power;
       v.step(dt, input, grip, car.loc.grade, drag, car.dragScale ?? 1);
       v.y = car.loc.height;
+      if (racing) {
+        const where = car.pitState === PIT.STOPPED ? 'box' : (inLane ? 'lane' : 'track');
+        const before = car.temperature.stage;
+        updateTemperature(car.temperature, dt, v.speed, input, where);
+        if (car.temperature.stage !== before) {
+          this.onEvent({ type: 'temperatureStage', car, stage: car.temperature.stage, from: before });
+        }
+      }
     }
 
     /* ---- contact ---- */
     this.resolveCarContacts();
     // A car in the pit lane is outside the normal track edge on purpose, so the
-    // barrier check would shove it straight back onto the circuit.
-    for (const car of this.cars) if (!car.pitState) this.resolveBarrier(car);
+    // barrier check would shove it straight back onto the circuit. It gets the pit
+    // lane's own walls instead.
+    for (const car of this.cars) {
+      // Only a car actually in the lane gets the lane's walls. One still slowing on
+      // the approach is out on the circuit, and the circuit's barrier is its own.
+      if (car.pitState && car.pitState !== PIT.APPROACH) this.resolvePitWalls(car);
+      else this.resolveBarrier(car);
+    }
 
     /* ---- track position, laps, stats ---- */
     for (const car of this.cars) {
@@ -347,6 +626,18 @@ export class RaceState {
       const prev = car.loc;
       car.loc = track.locate(v.x, v.z, prev ? prev.index : -1);
       this.updateLap(car, dt);
+      // Practice and qualifying delete a lap that went past the track limits - judged,
+      // like the race stewards, on the drivers who have Track Limits switched on.
+      if (racing && this.session && car.penalty?.settings?.trackLimits && car.started && !car.lapInvalid
+          && !car.pitState && !car.finished && v.speed > 8
+          && Math.abs(car.loc.lateral) - car.loc.width * 0.5 > TRACK_LIMIT_MARGIN) {
+        car.lapInvalid = true;
+        this.onEvent({ type: 'lapInvalidated', car });
+      }
+      if (racing && !this.session) {
+        this.stewards.watch(car, dt, this.time, !!car.pitState);
+        if (car.pitGhost > 0) car.pitGhost = Math.max(0, car.pitGhost - dt);
+      }
 
       const kmh = v.speedKmh;
       if (kmh > car.topSpeed) {
@@ -371,8 +662,9 @@ export class RaceState {
 
     if (racing) {
       this.updateOrder();
-      this.updateBattles(dt);
+      if (!this.session) this.updateBattles(dt);
       this.recordSnapshot(dt);
+      this.updateSessionClock(dt);
     }
   }
 
@@ -393,16 +685,38 @@ export class RaceState {
       car.maxSThisLap = 0;
 
       if (!car.started) {
+        // Nothing before the first crossing is timed, so nothing can be deleted.
+        car.lapInvalid = false;
         // The grid sits behind the line: this first crossing STARTS lap 1.
         car.started = true;
         car.lapStart = this.time;
+        // Crossing the line under the chequered flag ends a car's session.
+        if (this.session && this.flagOut) {
+          car.finished = true;
+          car.finishTime = this.time;
+        }
       } else {
         const lapTime = this.time - car.lapStart;
         car.lapTimes.push(lapTime);
-        if (car.bestLap === null || lapTime < car.bestLap) car.bestLap = lapTime;
+        // In practice and qualifying a lap with all four wheels over the line is
+        // deleted, as in real F1: it is driven and counted, but it cannot be a time.
+        const deleted = this.session && car.lapInvalid;
+        car.lapInvalid = false;
+        if (deleted) {
+          car.deletedLaps = (car.deletedLaps || 0) + 1;
+          this.onEvent({ type: 'lapDeleted', car, lapTime });
+        } else {
+          if (this.session) (car.validLaps ||= []).push(lapTime);
+          if (car.bestLap === null || lapTime < car.bestLap) car.bestLap = lapTime;
+        }
         car.lapStart = this.time;
         car.lapsCompleted++;
         car.tyreAge++;
+        if (this.session && this.flagOut) {
+          // That was the last lap of this car's session: it counted, and now it is in.
+          car.finished = true;
+          car.finishTime = this.time;
+        }
 
         if (car.lapsCompleted >= this.laps) {
           car.finished = true;
@@ -441,6 +755,16 @@ export class RaceState {
       car.finishProgress = car.progress;
       this.finishOrder.push(car);
     }
+    /* Time penalties are served at the flag, as they are in a real race: added to the
+     * car's race time, and the order worked out again with them included. A stable
+     * sort, so cars with nothing added keep the order they crossed the line in. */
+    const penalised = (car) => car.finishTime + (car.penalty?.seconds || 0);
+    if (this.finishOrder.some((c) => c.penalty?.seconds > 0)) {
+      this.finishOrder = this.finishOrder
+        .map((car, i) => ({ car, i }))
+        .sort((a, b) => (penalised(a.car) - penalised(b.car)) || (a.i - b.i))
+        .map((x) => x.car);
+    }
     this.finishOrder.forEach((car, i) => { car.finalPosition = i + 1; });
     this.onEvent({ type: 'raceFinished' });
   }
@@ -448,6 +772,13 @@ export class RaceState {
   /* --------------------------- ordering ----------------------------- */
 
   updateOrder() {
+    // In a session the order is the timing screen: fastest lap first.
+    if (this.session) {
+      this.order = this.sessionResults().map((r) => r.car);
+      this.order.forEach((car, i) => { car.position = i + 1; });
+      this.prevOrder = this.order.map((c) => c.index);
+      return;
+    }
     // Finishers keep the order they crossed the line; everyone else by distance.
     this.order.sort((a, b) => {
       if (a.finished && b.finished) return a.finishTime - b.finishTime;
@@ -527,31 +858,136 @@ export class RaceState {
 
   /* ------------------------------ pit stops ------------------------------- */
 
+  /**
+   * Works out every car's stops before the lights go out.
+   *
+   * Each team has its own average (data/teams.js), scaled to the length of this
+   * race, so the field no longer dives into the pit lane together on one prearranged
+   * lap - McLaren come in more often than Racing Bull, and the traffic in the lane
+   * sorts itself out across the race instead of arriving all at once.
+   *
+   * Decided up front rather than lap by lap because a strategy IS a plan: it is what
+   * a team decides on Saturday and then races to.
+   */
+  planPitStops() {
+    for (const car of this.cars) {
+      car.pitPlan = this.hasPitStops
+        ? planPitStops(car.team, this.laps, this.plannedStops) : [];
+    }
+  }
+
   /** Is this car due in the pits on the lap it is currently running? */
   isPitLapFor(car) {
-    return this.pitLap !== null && !car.hasPitted && !car.finished
-      && car.started && car.lapsCompleted + 1 === this.pitLap;
+    const next = this.nextPitLap(car);
+    return next !== null && !car.finished && car.started
+      && car.lapsCompleted + 1 === next;
+  }
+
+  /**
+   * The next lap this car is due in the pits, or null if it has no stops left.
+   *
+   * The plan is a list of laps made at the start of the race; stops already served
+   * are counted off the front of it, so this is simply the next one still owed.
+   */
+  nextPitLap(car) {
+    if (!this.hasPitStops || !car.pitPlan) return null;
+    const next = car.pitPlan[car.pitStops];
+    return next === undefined ? null : next;
+  }
+
+  /** Every stop this car still owes, for the HUD and for anything reading strategy. */
+  remainingPitLaps(car) {
+    if (!this.hasPitStops || !car.pitPlan) return [];
+    return car.pitPlan.slice(car.pitStops);
+  }
+
+  /**
+   * Is this car on the run down to the pit entry, on the lap it must pit?
+   *
+   * The awkward part is that the pit entry sits just AFTER the start line, so the
+   * approach to it is the end of the lap before. A car on lap 1 with the stop due on
+   * lap 2 is already approaching, and asking "which lap is this car on" gives the
+   * wrong answer by one. So the question asked here is the one that matters: which
+   * lap will this car be on when it reaches the entry?
+   */
+  isApproachingPits(car) {
+    const due = this.nextPitLap(car);
+    if (due === null || car.finished || !car.started) return false;
+    const entryS = this.track.pit?.entryS;
+    if (entryS === undefined) return false;
+
+    const toEntry = this.track.deltaS(car.loc.s, entryS);
+    if (toEntry <= 0 || toEntry > PIT_APPROACH) return false;
+
+    const crossesTheLineFirst = car.loc.s > entryS;
+    const lapAtEntry = car.lapsCompleted + (crossesTheLineFirst ? 2 : 1);
+    return lapAtEntry === due;
   }
 
   /**
    * Drives a car through its pit stop, and returns the controls to use this step.
    * Returns null if the car is not in the pits.
    *
-   * The whole stop is driven for you - by design. Threading a pit lane and stopping
-   * on a mark is a fiddly thing to ask of four keyboard keys, and the point of the
-   * stop is to watch the crew work, not to park accurately.
+   * The speed is not the driver's to choose. A real car crosses the line under a
+   * limiter that will not let it go a mile an hour faster whatever the driver asks
+   * for, and that is what happens here: the throttle and the brake are taken over
+   * for the length of the lane, so the pit limit is never something you can break.
+   *
+   * The LINE through the lane is the driver's. Left and right move the car across
+   * the fast lane exactly as they do on the circuit - to hold a line of your own, to
+   * come past a car queueing for its box, to get out of the way of one pulling out.
+   * The last thirty metres into the box are taken back, because the crew stand where
+   * they stand, and a stop that depended on parking accurately with four keys would
+   * be a punishment rather than a part of the race.
+   *
+   * @param driving whatever is currently driving this car - the player's keys, or
+   *                the AI's controls. Read for its steering only.
    */
-  updatePit(car, dt) {
+  updatePit(car, dt, driving = null) {
     const pit = this.track.pit;
     if (!pit) return null;
     const v = car.vehicle;
     const s = car.loc.s;
 
-    // Peel into the lane just after the start line, on the lap the stop is due.
+    // Start slowing on the circuit, on the run down to the entry.
+    if (!car.pitState && this.isApproachingPits(car)) {
+      car.pitState = PIT.APPROACH;
+      car.pitOffset = 0;
+      this.onEvent({ type: 'pitApproach', car });
+    }
+
+    if (car.pitState === PIT.APPROACH) {
+      const toEntry = this.track.deltaS(s, pit.entryS);
+      // Past the entry: turn in. The car is at the limit by now, which is what makes
+      // everything after this point behave.
+      if (toEntry <= 0 || toEntry > PIT_APPROACH * 1.5) {
+        car.pitState = PIT.ENTERING;
+        this.onEvent({ type: 'pitEntered', car });
+      } else {
+        /* The speed a car must already be down to at this point if it is going to
+         * be at the pit limit by the entry, braking steadily the whole way. Well
+         * back it comes out above racing speed, so nothing happens; the brakes come
+         * on by themselves at the right moment. The line stays the driver's - only
+         * the throttle and the brake are taken. */
+        const target = Math.sqrt(
+          pit.speedLimit * pit.speedLimit + 2 * PIT_APPROACH_BRAKE * toEntry);
+        const err = target - v.speed;
+        return {
+          steer: driving?.steer || 0,
+          throttle: err > 0 ? Math.min(1, 0.2 + err * 0.35) : 0,
+          brake: err < -0.5 ? Math.min(1, -err * 0.30) : 0,
+        };
+      }
+    }
+
+    // Peel into the lane just after the start line, on the lap the stop is due. This
+    // also catches a car that somehow got here without an approach - being lifted
+    // back onto the circuit by the marshals mid-approach, say.
     if (!car.pitState && this.isPitLapFor(car)) {
       const past = this.track.deltaS(pit.entryS, s);
       if (past >= 0 && past < 120) {
         car.pitState = PIT.ENTERING;
+        car.pitOffset = 0;
         this.onEvent({ type: 'pitEntered', car });
       }
     }
@@ -562,27 +998,36 @@ export class RaceState {
     const toBox = this.track.deltaS(s, boxS);
 
     if (car.pitState === PIT.ENTERING) {
+      // Arriving at the mark: at walking pace, and anywhere from a little short of
+      // the box to a little past it, because a nudge from behind should not cost
+      // somebody their stop.
       if (toBox <= 2.5 && v.speed < 6) {
         car.pitState = PIT.STOPPED;
-        car.pitTimer = pit.stopSeconds;
-        car.pitBoxPose = this.track.pitPointAt(boxS);
+        car.pitTimer = car.pitStopSeconds ?? pit.stopSeconds;
+        car.pitBoxPose = this.track.pitBoxPointAt(boxS);
         this.onEvent({ type: 'pitStopBegin', car });
       }
       // Slow to a stop on the mark: never faster than the pit limit, and easing off
       // as the box approaches.
       const target = Math.max(0, Math.min(pit.speedLimit, toBox * 0.5));
-      return this.pitControls(car, target, pit.lateral);
+      return this.pitControls(car, target, this.pitLine(car, dt, driving, toBox));
     }
 
     if (car.pitState === PIT.STOPPED) {
       car.pitTimer -= dt;
       // Ease into the box exactly, so the car sits square on its mark with the crew
-      // around it rather than wherever it happened to come to rest.
+      // around it rather than wherever it happened to come to rest. Capped to a
+      // shuffle, so a car shoved off its mark walks back rather than teleporting.
       const pose = car.pitBoxPose;
       if (pose) {
         const blend = Math.min(1, dt * 6);
-        v.x += (pose.x - v.x) * blend;
-        v.z += (pose.z - v.z) * blend;
+        const dx = (pose.x - v.x) * blend;
+        const dz = (pose.z - v.z) * blend;
+        const move = Math.hypot(dx, dz);
+        const cap = PIT_EASE_SPEED * dt;
+        const scale = move > cap ? cap / move : 1;
+        v.x += dx * scale;
+        v.z += dz * scale;
         const want = Math.atan2(pose.sample.dx, pose.sample.dz);
         let d = want - v.yaw;
         while (d > Math.PI) d -= Math.PI * 2;
@@ -590,15 +1035,21 @@ export class RaceState {
         v.yaw += d * blend;
       }
       // Wheels come off over the first third, go back on over the last third.
-      const done = 1 - Math.max(0, car.pitTimer) / pit.stopSeconds;
+      const done = 1 - Math.max(0, car.pitTimer) / (car.pitStopSeconds ?? pit.stopSeconds);
       car.wheelChange = Math.min(1, Math.max(0, (0.5 - Math.abs(done - 0.5)) * 3));
       car.pitTimeLost += dt;
-      if (car.pitTimer <= 0) {
+      // The work is done, but the car is only released when there is a gap in the
+      // lane to be released into. Waiting costs time, which is exactly what it costs
+      // a real team, and is far better than a wedged car nobody can free.
+      if (car.pitTimer <= 0
+          && (car.isPlayer || car.pitTimer < -PIT_MERGE_MAX_WAIT
+            || this.pitLaneClearFor(car, boxS))) {
         car.pitState = PIT.LEAVING;
         car.hasPitted = true;
         car.pitStops++;
         car.tyreAge = 0;              // fresh set
         car.wheelChange = 0;
+        car.pitOffset = 0;            // rejoins the fast lane down the middle
         this.onEvent({ type: 'pitStopEnd', car });
       }
       return { throttle: 0, brake: 1, steer: 0, handbrake: true };
@@ -608,11 +1059,75 @@ export class RaceState {
     const toExit = this.track.deltaS(s, pit.exitS);
     if (toExit <= 2 || toExit > this.track.length * 0.5) {
       car.pitState = null;
+      car.pitOffset = 0;
       car.wheelChange = 0;
+      car.pitGhost = PIT_REJOIN_GRACE;
       this.onEvent({ type: 'pitExited', car });
       return null;
     }
-    return this.pitControls(car, pit.speedLimit, pit.lateral);
+    return this.pitControls(
+      car, pit.speedLimit, this.pitLine(car, dt, driving, toBox));
+  }
+
+  /**
+   * Is the fast lane beside this box clear enough to pull out into?
+   *
+   * Only cars actually moving down the lane count. One parked in its own box is out
+   * of the way in the working lane, and one still out on the circuit slowing for the
+   * entry is nowhere near.
+   */
+  pitLaneClearFor(car, boxS) {
+    for (const other of this.cars) {
+      if (other === car || !other.pitState) continue;
+      if (other.pitState === PIT.STOPPED || other.pitState === PIT.APPROACH) continue;
+      // Positive means the other car is already past the box and on its way.
+      const gap = this.track.deltaS(boxS, other.loc.s);
+      if (gap > -PIT_MERGE_BEHIND && gap < PIT_MERGE_AHEAD) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Where across the pit lane this car should be, this instant.
+   *
+   * Three things are blended into one number:
+   *   - the driver's steering, which moves them across the fast lane and stays where
+   *     they left it, the way holding a line on a straight does;
+   *   - the pull onto their own box as it comes up;
+   *   - the drift back out into the fast lane once the stop is done.
+   *
+   * @param toBox metres to this car's box, negative once it is behind them
+   * @returns a distance from the circuit's centreline, negative into the pits
+   */
+  pitLine(car, dt, driving, toBox) {
+    const pit = this.track.pit;
+
+    // The person holding the keyboard picks their line. An AI car has no opinion and
+    // sits in the middle, which is what leaves room to come past one that is queueing.
+    const steer = car.isPlayer ? (driving?.steer || 0) : 0;
+    /* The sign, which is the whole of this line and is worth being sure about rather
+     * than reasoning about: pressing left gives a steering command of +1 (see
+     * InputManager.driveInput), and a car on the circuit answering that command has
+     * its track `lateral` go UP. So left is +lateral here too, and the car moves the
+     * same way for the same key whether it is in the pit lane or out on the track -
+     * which is the only thing a driver actually cares about. */
+    const room = Math.max(0, pit.fastHalfWidth - PIT_CAR_HALF_WIDTH);
+    car.pitOffset = clamp(car.pitOffset + steer * PIT_STEER_RATE * dt, -room, room);
+
+    const chosen = pit.lateral + car.pitOffset;
+
+    if (car.pitState === PIT.LEAVING) {
+      // Pulling back out of the box and into the fast lane.
+      const since = -toBox;
+      const out = clamp(since / PIT_REJOIN, 0, 1);
+      return pit.boxLateral + (chosen - pit.boxLateral) * out;
+    }
+
+    // On the way in: nothing until the box is close, then all of it by the time the
+    // car is on top of it.
+    const pull = clamp(
+      (PIT_BOX_PULL - toBox) / (PIT_BOX_PULL - PIT_BOX_SETTLED), 0, 1);
+    return chosen + (pit.boxLateral - chosen) * pull;
   }
 
   /** Steers toward a lateral offset at a target speed - used all through the stop. */
@@ -644,8 +1159,24 @@ export class RaceState {
    * scraping along a wall for the rest of the afternoon, several laps down.
    */
   checkStranded(car, dt) {
-    if (car.finished || car.retired || car.pitState) return;
+    if (car.finished || car.retired) return;
     const v = car.vehicle;
+
+    /* A car in its box is meant to be sitting still, so the clock is held at zero
+     * while it is - otherwise it is "stranded" before the crew have even finished,
+     * and it starts its out-lap already condemned.
+     *
+     * The pit lane used to be skipped altogether, which quietly meant there was no
+     * way out of a tangle in there at all: two cars wedged in the lane stayed wedged
+     * for the rest of the race, several minutes of it, with the race waiting on them.
+     * The pits are the one place a driver cannot help themselves, so they need this
+     * more than the circuit does, not less. */
+    if (car.pitState === PIT.STOPPED) {
+      car.progressMark = car.progress;
+      car.distanceMark = car.distance;
+      car.progressMarkTime = this.time;
+      return;
+    }
 
     /* Judged on movement, not on speed. A car scraping down a barrier keeps lurching
      * forward and stopping, so a zero-speed timer never accumulates, yet it is going
@@ -687,14 +1218,24 @@ export class RaceState {
     const beached = !car.loc.onTrack || Math.abs(headingError) > 1.4;
     if (!beached && this.time - car.progressMarkTime < STRANDED_SECONDS * 2.5) return;
 
-    const line = this.track.lineAtS(car.loc.s);
     const smp = this.track.sampleAtS(car.loc.s);
+    // A car recovered in the pit lane belongs back in the pit lane, pointing down
+    // it. Putting it on the racing line would drop it onto a live circuit sideways.
+    const inLane = car.pitState && car.pitState !== PIT.APPROACH;
+    const offset = inLane ? this.track.pit.lateral : this.track.lineAtS(car.loc.s).offset;
     v.place(
-      smp.x + smp.nx * line.offset,
+      smp.x + smp.nx * offset,
       smp.y,
-      smp.z + smp.nz * line.offset,
+      smp.z + smp.nz * offset,
       Math.atan2(smp.dx, smp.dz)
     );
+    if (inLane) car.pitOffset = 0;
+    // Put back by the marshals is not a trip off the track.
+    if (car.penalty) {
+      car.penalty.outside = false;
+      car.penalty.lastS = null;
+      car.penalty.wrongWayTime = 0;
+    }
     v.u = 10;                     // rolling gently, as a rejoining car would be
     car.loc = this.track.locate(v.x, v.z);
     car.prevS = car.loc.s;
@@ -709,12 +1250,27 @@ export class RaceState {
 
   /* --------------------------- contact ------------------------------ */
 
+  /**
+   * Cars that pass through each other rather than colliding: anything in the pit lane,
+   * and a car in the first moments after it rejoins from it. This is what keeps the
+   * pits from ever wedging, and what lets a car leave the lane whatever is coming.
+   */
+  ghosted(car) {
+    // In a session a car whose session is over is only cruising back: it must not be
+    // in the way of anybody still on a timed lap.
+    return car.parked || car.pitGhost > 0 || (this.session && car.finished)
+      || (car.pitState && car.pitState !== PIT.APPROACH);
+  }
+
   resolveCarContacts() {
     const cars = this.cars;
+    const racing = this.phase !== PHASE.COUNTDOWN;
     for (let i = 0; i < cars.length; i++) {
+      if (this.ghosted(cars[i])) continue;
       const a = cars[i].vehicle;
       const sa = Math.sin(a.yaw), ca = Math.cos(a.yaw);
       for (let j = i + 1; j < cars.length; j++) {
+        if (this.ghosted(cars[j])) continue;
         const b = cars[j].vehicle;
         // Cheap reject before the circle test.
         const dx0 = b.x - a.x, dz0 = b.z - a.z;
@@ -755,6 +1311,11 @@ export class RaceState {
         const av = worldVel(a), bv = worldVel(b);
         const rel = (bv.x - av.x) * bnx + (bv.z - av.z) * bnz;
         if (rel < 0) {
+          // The stewards judge the incident on how the cars were moving going into
+          // it, so they are asked before the bump changes anybody's speed.
+          if (racing && !this.session && -rel > 3) {
+            this.stewards.contact(cars[i], cars[j], -rel, this.time);
+          }
           const imp = -rel * 0.55;
           setWorldVel(a, av.x - bnx * imp, av.z - bnz * imp);
           setWorldVel(b, bv.x + bnx * imp, bv.z + bnz * imp);
@@ -776,10 +1337,20 @@ export class RaceState {
     const loc = this.track.locate(v.x, v.z, car.loc ? car.loc.index : -1);
     const def = this.track.def;
     const barrierOffset = def.barrierOffset ?? (1.6 + 9 + 1.5);
+    const side = loc.lateral > 0 ? 1 : -1;
     const limit = loc.width * 0.5 + barrierOffset - 1.0;
 
+    /* Note what is deliberately NOT here: a car that goes off on the main straight is
+     * stopped by the circuit's barrier, not by the pit wall, so it can end up on the
+     * pit side of the white line. That is how the game has always behaved.
+     *
+     * Walling it off was tried, and the cure was worse than the complaint. The pit
+     * wall sits barely two metres beyond the edge of the road, so making it solid
+     * turned the whole main straight - the stretch a nervous driver wobbles down
+     * most - into a corridor where a small mistake is a crash. The barrier keeps
+     * cars short of the boxes and the crews, and that is the part that matters. */
+
     if (Math.abs(loc.lateral) > limit) {
-      const side = loc.lateral > 0 ? 1 : -1;
       const s = loc.sample;
       // Wall normal points back toward the middle of the road.
       const nx = -side * s.nx, nz = -side * s.nz;
@@ -788,6 +1359,51 @@ export class RaceState {
       if (impact > 4) {
         this.onEvent({ type: 'collision', force: impact, x: v.x, z: v.z, cars: [car] });
       }
+    }
+  }
+
+  /**
+   * The two walls of the pit lane: the pit wall on the circuit side, and the garage
+   * frontage behind the boxes.
+   *
+   * Without these the lane is a painted stripe - steer hard enough and you would
+   * drive out through the garages, or back onto the circuit in front of cars doing
+   * three times your speed.
+   *
+   * The care here is all about what this must NOT do. A car peeling in is out on the
+   * entry road for a hundred metres or more, still braking from full speed and only
+   * gradually crossing over, and it is nowhere near either wall while it does. Treat
+   * it as being against the pit wall and you shove it sideways into the lane at
+   * racing speed - which is exactly the bug that made the lane unusable the first
+   * time round. So a wall only ever acts on a car already within its own width of
+   * it, and anything still out on the circuit gets the circuit's own barrier.
+   */
+  resolvePitWalls(car) {
+    const pit = this.track.pit;
+    if (!pit) { this.resolveBarrier(car); return; }
+    const v = car.vehicle;
+    const loc = this.track.locate(v.x, v.z, car.loc ? car.loc.index : -1);
+    const s = loc.sample;
+
+    const innerLimit = pit.innerEdge + PIT_CAR_HALF_WIDTH;
+    const outerLimit = pit.outerEdge - PIT_CAR_HALF_WIDTH;
+
+    // Coming back out over the pit wall, along the stretch where there is one. The
+    // band is one car wide, so the push is always a nudge and never a jump.
+    if (loc.lateral > -innerLimit && loc.lateral <= -pit.innerEdge
+        && this.track.pitWallCovers(loc.s)) {
+      v.hitWall(-s.nx, -s.nz, Math.min(PIT_WALL_NUDGE, loc.lateral + innerLimit));
+      return;
+    }
+
+    // Still on the circuit side of the lane: the entry road, or the run back out
+    // after the stop. The circuit's barrier is the one that applies out there.
+    if (loc.lateral > -pit.innerEdge) { this.resolveBarrier(car); return; }
+
+    // The garage frontage, which is solid the whole length of the lane. Its normal
+    // points back toward the circuit, which is the +lateral direction.
+    if (loc.lateral < -outerLimit && this.track.pitStretchCovers(loc.s)) {
+      v.hitWall(s.nx, s.nz, Math.min(PIT_WALL_NUDGE, -outerLimit - loc.lateral));
     }
   }
 
@@ -869,7 +1485,11 @@ export class RaceState {
       car,
       driver: car.driver,
       team: car.team,
-      totalTime: car.finishTime,
+      // Includes any time penalties, which is the time the car is classified on.
+      totalTime: car.finishTime == null ? car.finishTime
+        : car.finishTime + (car.penalty?.seconds || 0),
+      penaltySeconds: car.penalty?.seconds || 0,
+      penalties: car.penalty ? [...car.penalty.list] : [],
       // Distance covered, frozen at the moment this car was classified.
       distance: distanceOf(car),
       lapsDown: Math.max(0, Math.floor((leaderProgress - distanceOf(car)) / L + 0.02)),
@@ -877,6 +1497,9 @@ export class RaceState {
       averageSpeed: car.speedSamples ? (car.speedSum / car.speedSamples) * 3.6 : 0,
       topSpeed: car.topSpeed,
       overtakes: car.overtakes,
+      // How many times this car actually stopped, which now varies by team.
+      pitStops: car.pitStops,
+      pitPlan: car.pitPlan,
       spins: car.spins,
       gridPosition: car.gridPosition,
     }));
@@ -884,6 +1507,8 @@ export class RaceState {
 }
 
 /* --------------------------- small helpers ------------------------- */
+
+function clamp(value, lo, hi) { return value < lo ? lo : (value > hi ? hi : value); }
 
 function worldVel(v) {
   const s = Math.sin(v.yaw), c = Math.cos(v.yaw);

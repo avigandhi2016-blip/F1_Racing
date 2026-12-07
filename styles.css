@@ -453,7 +453,7 @@ html, body {
 
 .results-row {
   display: grid;
-  grid-template-columns: 56px minmax(190px, 1.4fr) 1fr 108px 108px 104px 104px 88px 72px;
+  grid-template-columns: 56px minmax(180px, 1.4fr) 1fr 104px 104px 100px 100px 68px 88px 72px;
   align-items: center;
   gap: 8px;
   padding: 7px 14px;
@@ -485,7 +485,7 @@ html, body {
 
 /* Points column, only present during a championship. */
 .results-table.scoring .results-row {
-  grid-template-columns: 56px minmax(180px, 1.3fr) 1fr 104px 104px 100px 100px 84px 68px 74px;
+  grid-template-columns: 56px minmax(170px, 1.3fr) 1fr 100px 100px 96px 96px 64px 84px 68px 74px;
 }
 .c-pts { text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
 .c-pts.scored { color: var(--accent); font-weight: 800; font-size: 16px; }
@@ -658,8 +658,8 @@ html, body {
 /* Narrow screens: let the results table scroll rather than squash. */
 @media (max-width: 1100px) {
   .results-table { overflow-x: auto; }
-  .results-row { min-width: 1000px; }
-  .results-table.scoring .results-row { min-width: 1080px; }
+  .results-row { min-width: 1080px; }
+  .results-table.scoring .results-row { min-width: 1160px; }
   .actions { grid-auto-flow: row; }
 }
 
@@ -947,3 +947,733 @@ body.mobile-mode #hud { touch-action: none; }
   font-weight: 700;
 }
 .report-prize { margin-top: 6px; font-size: 12px; font-weight: 700; color: var(--accent); }
+
+/* ======================= settings gear and panel ===================== */
+
+/* The corner buttons: home, pause and the settings gear, in that order.
+   Sits above the menus (z 10) and the touch controls, but below the rotate hint. */
+.corner-controls {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 30;
+  display: flex;
+  gap: 8px;
+}
+
+.corner-button {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.2s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.corner-button:hover,
+.corner-button:focus-visible {
+  border-color: var(--accent);
+  background: var(--panel-2);
+  outline: none;
+}
+.corner-button.hidden { display: none; }
+
+/* Only the gear turns - a spinning home or pause icon would read as a loading spinner. */
+.gear-button { font-size: 22px; }
+.gear-button:hover,
+.gear-button:focus-visible { transform: rotate(45deg); }
+
+/* Paused is a state the game is IN, so the button that ends it stands out. */
+#pause-button { font-size: 15px; letter-spacing: 1px; }
+#pause-button.is-paused {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-size: 20px;
+  letter-spacing: 0;
+}
+
+#home-button { font-size: 26px; padding-bottom: 3px; }
+
+/* On a phone the buttons need to be thumb-sized, and clear of the notch. */
+@media (max-width: 620px) {
+  .corner-controls { gap: 6px; }
+  .corner-button { width: 42px; height: 42px; }
+}
+
+#modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(12px, 3vh, 40px);
+  overflow-y: auto;
+}
+#modal.hidden { display: none; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 6, 10, 0.72);
+  backdrop-filter: blur(3px);
+}
+
+.settings-panel {
+  position: relative;
+  width: min(760px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: clamp(20px, 3vh, 32px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: linear-gradient(180deg, #131923 0%, #0b0f16 100%);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.7);
+}
+
+.panel-close {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.panel-close:hover { color: var(--text); border-color: var(--accent); }
+
+.panel-title {
+  margin: 0;
+  padding-right: 40px;
+  font-size: clamp(20px, 3vh, 27px);
+  font-weight: 800;
+}
+.panel-sub { margin: -4px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+
+.panel-field { display: block; }
+.panel-field-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.panel-actions { flex-wrap: wrap; }
+
+/* Deleting an account is the one thing in here that cannot be undone. */
+.danger-card { border-color: rgba(255, 107, 107, 0.5); }
+.danger-card .card-title { color: #ff8f8f; }
+.danger-card.focused {
+  border-color: #ff6b6b;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 107, 107, 0.6) inset;
+}
+
+.panel-error,
+.panel-notice,
+.panel-warning {
+  padding: 10px 13px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.panel-error {
+  background: rgba(255, 107, 107, 0.14);
+  border: 1px solid rgba(255, 107, 107, 0.45);
+  color: #ffc4c4;
+}
+.panel-notice {
+  background: rgba(142, 240, 142, 0.12);
+  border: 1px solid rgba(142, 240, 142, 0.4);
+  color: #b9f3b9;
+}
+.panel-warning {
+  background: rgba(255, 211, 77, 0.1);
+  border: 1px solid rgba(255, 211, 77, 0.35);
+  color: rgba(255, 232, 168, 0.95);
+}
+
+.panel-hint {
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 12px;
+  letter-spacing: 0.4px;
+  text-align: center;
+}
+
+/* What deleting an account would cost, spelled out rather than summarised. */
+.panel-losing {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.3);
+  text-align: center;
+}
+.losing-value { font-size: 22px; font-weight: 800; color: var(--accent); }
+.losing-label { font-size: 11px; color: var(--muted); letter-spacing: 0.3px; }
+
+/* On a phone the panel takes the whole screen and the buttons stack. */
+@media (max-width: 620px) {
+  .settings-panel { gap: 11px; }
+  .panel-actions,
+  .settings-panel .actions { grid-auto-flow: row; }
+  .settings-panel .action-card { min-width: 0; }
+}
+
+/* ========================== movie mode bar ========================== */
+
+/* Sits over the 3D view along the bottom, above the HUD canvas but below the
+   corner buttons and any panel. */
+.movie-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px clamp(14px, 4vw, 40px) max(14px, env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(6, 8, 12, 0) 0%, rgba(6, 8, 12, 0.88) 42%);
+}
+.movie-bar.hidden { display: none; }
+
+/* The scrub bar. Deliberately taller than it looks: the hit area has to be
+   findable with a thumb, so the padding is part of the control. */
+.movie-scrub {
+  position: relative;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+.movie-scrub::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.movie-scrub-fill {
+  position: absolute;
+  left: 0;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.movie-scrub-knob {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 6px;
+  pointer-events: none;
+}
+
+.movie-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(6px, 1.6vw, 14px);
+  flex-wrap: wrap;
+}
+
+.movie-button {
+  width: 48px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(14, 18, 25, 0.9);
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.movie-button:hover,
+.movie-button:focus-visible {
+  border-color: var(--accent);
+  background: var(--panel-2);
+  transform: translateY(-2px);
+  outline: none;
+}
+.movie-button.hidden { display: none; }
+
+/* How fast, and which way. Fixed width so the buttons do not shuffle sideways
+   every time the number changes. */
+.movie-rate {
+  min-width: 74px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.movie-rate.rewinding { color: #6fc9ff; }
+
+@media (max-width: 620px) {
+  .movie-bar { gap: 7px; padding: 10px 10px max(10px, env(safe-area-inset-bottom)); }
+  .movie-button { width: 42px; height: 40px; font-size: 15px; }
+  .movie-rate { min-width: 60px; font-size: 12px; }
+}
+
+/* What a podium in a race of this length is worth, on the length picker. */
+.setting-option-prize {
+  margin-top: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--accent);
+}
+
+/* How many times each car stopped - varies by team, so it earns a column. */
+.c-stops { text-align: center; font-variant-numeric: tabular-nums; }
+
+/* How many stops a race of this length asks of everybody. */
+.setting-option-note {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+}
+
+/* How quick a team's pit crew are, on the driver-select card. */
+.team-crew {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 4px;
+  font-size: 11px;
+}
+.team-crew-label { color: var(--muted); letter-spacing: 0.3px; }
+.team-crew-time { font-weight: 800; font-size: 13px; font-variant-numeric: tabular-nums; }
+.team-crew-flag {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(142, 240, 142, 0.18);
+  color: #8ef08e;
+  font-weight: 800;
+  font-size: 9px;
+  letter-spacing: 0.6px;
+}
+
+/* A track record, on the results screen. */
+.report-record {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 211, 77, 0.55);
+  background: rgba(255, 211, 77, 0.13);
+}
+.record-title { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--accent); }
+.record-where {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.record-beat { margin-top: 2px; font-size: 11px; color: var(--muted); }
+
+/* How many records somebody holds, on their card. */
+.profile-records {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+/* The trophy cabinet in the settings panel. */
+.record-list { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
+.record-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+}
+/* The ones nobody has beaten yet. */
+.record-row.standing {
+  border-color: rgba(255, 211, 77, 0.5);
+  background: rgba(255, 211, 77, 0.10);
+}
+.record-row-track { font-weight: 700; font-size: 14px; }
+.record-row-when { margin-top: 2px; font-size: 11px; color: var(--muted); }
+.record-row-side { text-align: right; flex: none; }
+.record-row-time { font-weight: 800; font-size: 15px; font-variant-numeric: tabular-nums; }
+.record-row-flag { margin-top: 2px; font-size: 10px; letter-spacing: 0.5px; color: var(--muted); }
+.record-row.standing .record-row-flag { color: var(--accent); font-weight: 800; }
+
+/* ============================== awards ============================== */
+
+.awards-screen .setting-block { max-width: 900px; }
+
+.awards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: 100%;
+  max-width: 900px;
+}
+
+.award-card {
+  display: grid;
+  grid-template-columns: 66px 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+/* The ones nobody has beaten yet get the gold treatment. */
+.award-card.standing {
+  border-color: rgba(255, 211, 77, 0.55);
+  background: linear-gradient(90deg, rgba(255, 211, 77, 0.14), rgba(255, 211, 77, 0.05));
+}
+
+.award-art { display: flex; align-items: center; justify-content: center; }
+.award-car { display: block; width: 46px; height: auto; }
+
+.award-body { min-width: 0; }
+.award-title { font-size: 17px; font-weight: 700; }
+.award-sub { margin-top: 1px; font-size: 12px; color: var(--muted); }
+.award-how { margin-top: 4px; font-size: 11px; color: rgba(255, 255, 255, 0.45); }
+
+.award-side { text-align: right; flex: none; }
+.award-time {
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #8ef08e;
+}
+.award-card.standing .award-time { color: var(--accent); }
+.award-flag {
+  margin-top: 2px;
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  color: var(--muted);
+}
+.award-flag.standing { color: var(--accent); font-weight: 800; }
+
+/* Nothing won yet. */
+.awards-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: 520px;
+  padding: 26px 20px;
+  text-align: center;
+}
+.awards-empty .award-car { width: 72px; opacity: 0.75; }
+.awards-empty-text { color: var(--muted); font-size: 14px; line-height: 1.5; }
+
+@media (max-width: 620px) {
+  .award-card { grid-template-columns: 44px 1fr auto; gap: 10px; padding: 10px; }
+  .award-car { width: 32px; }
+  .award-time { font-size: 18px; }
+}
+
+/* Back is a chevron, and needs to be a shade bigger to read at this size. */
+#back-button { font-size: 30px; padding-bottom: 4px; }
+
+/* ---------------------- race penalties checklist --------------------- */
+
+/* A compact strip on the driver screen: three tick boxes in one row, so the
+   choice is there without crowding the drivers below it. */
+.penalty-block { padding-top: 10px; padding-bottom: 12px; }
+.penalty-row { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.penalty-option { text-align: left; }
+.penalty-line { display: flex; align-items: center; gap: 8px; }
+.penalty-box {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1;
+  color: #14171c;
+  background: transparent;
+}
+.penalty-option.checked {
+  background: rgba(255, 211, 77, 0.12);
+  border-color: rgba(255, 211, 77, 0.55);
+}
+.penalty-option.checked .penalty-box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.penalty-option:not(.checked) .setting-option-name { color: var(--muted); }
+.penalty-option .setting-option-blurb { margin-left: 26px; }
+
+/* Results: the time penalty served at the flag, next to the race time. */
+.pen-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(220, 40, 40, 0.85);
+  color: #fff;
+  vertical-align: middle;
+}
+
+/* Event time picker: a hint of each lighting in the card itself. */
+.setting-option.event-day { background-image: linear-gradient(180deg, rgba(120, 190, 240, 0.18), transparent); }
+.setting-option.event-evening { background-image: linear-gradient(180deg, rgba(255, 140, 60, 0.22), transparent); }
+.setting-option.event-night { background-image: linear-gradient(180deg, rgba(20, 30, 70, 0.6), transparent); }
+
+/* ----------------------- championship weekends ---------------------- */
+
+/* End session / Restart, under the session clock during practice and qualifying. */
+.session-bar {
+  position: fixed;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  z-index: 20;
+}
+.session-bar.hidden { display: none; }
+.session-button {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(8, 10, 14, 0.7);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.session-button:hover { border-color: var(--accent); }
+
+.weekend-setup .resume-card { border-color: var(--accent); }
+
+.weekend-steps {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(110px, 150px));
+  gap: 10px;
+  justify-content: center;
+}
+.weekend-step {
+  padding: 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  text-align: center;
+  opacity: 0.75;
+}
+.weekend-step.next { border-color: var(--accent); opacity: 1; box-shadow: 0 0 0 2px rgba(255, 211, 77, 0.25); }
+.weekend-step.done { opacity: 0.45; }
+.weekend-step-short { font-size: 26px; font-weight: 900; }
+.weekend-step-name { font-size: 13px; font-weight: 700; }
+.weekend-step-note { font-size: 11px; color: var(--muted); margin-top: 3px; }
+@media (max-width: 860px) {
+  .weekend-steps { grid-template-columns: repeat(3, minmax(90px, 1fr)); }
+}
+
+/* The timing sheet after a session: six columns. */
+.session-table { max-width: 900px; }
+.session-table .results-row {
+  grid-template-columns: 56px minmax(180px, 1.5fr) 1fr 110px 96px 60px;
+}
+.results-row.pole { background: rgba(208, 139, 255, 0.12); }
+
+/* The race preparation screen: the grid two by two, staggered like the real thing. */
+.starting-grid-screen { justify-content: flex-start; }
+.starting-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(250px, 400px));
+  gap: 6px 26px;
+  justify-content: center;
+}
+.grid-slot {
+  display: grid;
+  grid-template-columns: 44px 30px 1fr auto;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--team, var(--line));
+  border-radius: 9px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.grid-slot.right { transform: translateY(18px); }
+.grid-slot.player { background: rgba(255, 211, 77, 0.12); border-color: rgba(255, 211, 77, 0.5); }
+.grid-pos { font-weight: 900; font-size: 16px; }
+.grid-names { min-width: 0; }
+.grid-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid-team { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid-time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.starting-grid-screen .actions { margin-top: 22px; }
+@media (max-width: 700px) {
+  .starting-grid { grid-template-columns: 1fr; }
+  .grid-slot.right { transform: none; }
+}
+
+.world-champion .champion-team-badge { width: 56px; height: 56px; border-radius: 8px; flex: none; margin-left: auto; }
+
+/* Circuit heat level on the circuit cards (race/temperature.js). */
+.heat-level { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.heat-name { font-weight: 800; letter-spacing: 0.5px; }
+.heat-veryLow .heat-name { color: #7fd3ff; }
+.heat-low .heat-name { color: #4cd964; }
+.heat-medium .heat-name { color: #ffd23f; }
+.heat-high .heat-name { color: #ff9a2e; }
+.heat-veryHigh .heat-name { color: #ff5a36; }
+.heat-extreme .heat-name { color: #ff1a1a; }
+
+/* ----------------------------- rankings ----------------------------- */
+
+.ranking-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+  width: 100%;
+  max-width: 1100px;
+}
+.ranking-card {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 6px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.ranking-card.rank-1 { border-left-color: #ffd34d; background: linear-gradient(90deg, rgba(255, 211, 77, 0.14), var(--panel)); }
+.ranking-card.rank-2 { border-left-color: #c9d1db; }
+.ranking-card.rank-3 { border-left-color: #cd8a4f; }
+.ranking-top { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.ranking-place { font-size: 30px; font-weight: 900; min-width: 58px; }
+.rank-1 .ranking-place { color: #ffd34d; }
+.rank-2 .ranking-place { color: #c9d1db; }
+.rank-3 .ranking-place { color: #cd8a4f; }
+.ranking-who { min-width: 0; }
+.ranking-name { font-size: 18px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ranking-sub { font-size: 12px; color: var(--muted); }
+.ranking-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; text-align: center; }
+.ranking-value { font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ranking-label { font-size: 10px; color: var(--muted); letter-spacing: 0.4px; text-transform: uppercase; }
+
+/* --------------------------- my driver card --------------------------- */
+
+.driver-card-screen { justify-content: flex-start; }
+.driver-card-layout {
+  display: flex;
+  gap: 28px;
+  align-items: flex-start;
+  justify-content: center;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 1100px;
+}
+.driver-card-canvas {
+  width: 360px;
+  height: 520px;
+  filter: drop-shadow(0 18px 30px rgba(0, 0, 0, 0.6));
+  flex: none;
+}
+.driver-card-side { flex: 1 1 380px; max-width: 520px; display: flex; flex-direction: column; gap: 10px; }
+.rating-head { display: flex; align-items: center; gap: 16px; }
+.rating-big { font-size: 58px; font-weight: 900; line-height: 1; color: var(--accent); }
+.rating-title { font-size: 16px; font-weight: 800; }
+.rating-tier { font-size: 13px; color: var(--muted); }
+.rating-part { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.rating-part-head { display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; }
+.rating-part-score { color: var(--muted); font-variant-numeric: tabular-nums; }
+.rating-bar { height: 7px; margin: 6px 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.rating-bar-fill { height: 100%; background: linear-gradient(90deg, #4fd2ff, var(--accent)); }
+.rating-part-note { font-size: 11px; color: var(--muted); }
+.rating-tip { font-size: 12px; color: var(--accent); }
+.driver-card-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 4px; }
+.driver-card-actions .action-card { min-width: 0; padding: 12px 14px; }
+
+.card-team-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(170px, 230px));
+  gap: 12px;
+  justify-content: center;
+}
+.card-team { padding: 10px; border-left: 5px solid var(--team, var(--line)); }
+.card-team.chosen { border-color: var(--accent); }
+.card-team-art { width: 100%; height: auto; aspect-ratio: 1; border-radius: 8px; display: block; }
+.card-team-names { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.card-team-names .card-title { font-size: 15px; }
+.card-team-swatches { display: flex; gap: 4px; margin-top: 6px; }
+.swatch { width: 22px; height: 10px; border-radius: 3px; border: 1px solid rgba(255, 255, 255, 0.25); }
+
+.number-note { font-size: 13px; color: var(--muted); min-height: 18px; text-align: center; }
+.number-note.warn { color: #ff8a7a; font-weight: 700; }
+.number-grid { display: grid; grid-template-columns: repeat(11, 52px); gap: 6px; justify-content: center; }
+.number-tile {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-weight: 800;
+  font-size: 16px;
+  cursor: pointer;
+}
+.number-tile.taken { opacity: 0.28; text-decoration: line-through; }
+.number-tile.chosen { border-color: var(--accent); color: var(--accent); }
+.number-tile.focused { border-color: var(--accent); background: var(--panel-2); transform: scale(1.08); }
+
+.country-grid { display: grid; grid-template-columns: repeat(6, minmax(120px, 160px)); gap: 8px; justify-content: center; }
+.country-tile { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
+.country-tile.chosen { border-color: var(--accent); }
+.country-flag { width: 40px; height: 25px; border-radius: 3px; flex: none; background: rgba(255, 255, 255, 0.06); }
+.country-name { font-size: 12px; font-weight: 700; }
+
+.picture-layout { display: flex; gap: 26px; align-items: flex-start; justify-content: center; flex-wrap: wrap; }
+.picture-preview { width: 250px; height: 300px; border-radius: 14px; box-shadow: 0 12px 26px rgba(0, 0, 0, 0.5); }
+.picture-controls { display: flex; flex-direction: column; gap: 6px; max-width: 560px; }
+.picture-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.picture-row-title { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.picture-option { padding: 10px 14px; }
+.picture-option .card-title { font-size: 14px; }
+.picture-option.small { padding: 8px 12px; }
+.picture-option.chosen { border-color: var(--accent); }
+.swatch-option { width: 46px; height: 38px; padding: 0; }
+.hidden-input { display: none; }
+
+.report-rating { margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--accent); }

@@ -21,10 +21,42 @@
 
 export const TRACKS = [
   {
+    id: 'silverstone',
+    name: 'Silverstone',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'low',
+    country: 'Great Britain',
+    difficulty: 1,
+    laps: 5,
+    width: 16.5,     // the widest road on the calendar: room to get it wrong
+    grip: 1.04,
+    topSpeed: 92,
+    scenery: { grass: '#4c7a3a', sky: '#a8c8e0', skyTop: '#5a8cc0', hills: '#3d6430' },
+    notes: 'Fast, wide and open, like Northampton with the sting taken out. The easiest lap of all.',
+    // Shape: Northampton's big open sweepers, but every corner is a long, generous
+    // radius and there is only one gentle kink to think about. Four real corners.
+    segments: [
+      { s: 620, fix: true },           // main straight
+      { r: 115, a: 90 },               // long, wide right
+      { s: 420 },
+      { r: 100, a: 80 },               // another open right
+      { s: 500 },
+      { r: 170, a: -40 }, { r: 170, a: 40 }, // a lazy left-right kink, taken flat
+      { s: 300 },
+      { r: 125, a: 100 },              // sweeping right
+      { s: 460 },
+      { r: 135, a: 90 },               // final right onto the straight
+      { s: 260 },
+    ],
+  },
+
+  {
     id: 'austria',
     name: 'Alpine Ring',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'medium',
     country: 'Austria',
-    difficulty: 1,
+    difficulty: 2,
     laps: 5,
     width: 15.5,
     grip: 1.02,      // surface grip multiplier: 1.0 is a normal, well-used circuit
@@ -51,8 +83,10 @@ export const TRACKS = [
   {
     id: 'italy',
     name: 'Velocita Park',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'high',
     country: 'Italy',
-    difficulty: 2,
+    difficulty: 3,
     laps: 5,
     width: 15,
     grip: 1.0,
@@ -85,8 +119,10 @@ export const TRACKS = [
   {
     id: 'belgium',
     name: 'Ardennes Forest',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'veryLow',
     country: 'Belgium',
-    difficulty: 3,
+    difficulty: 4,
     laps: 5,
     width: 14.5,
     grip: 0.99,
@@ -121,8 +157,10 @@ export const TRACKS = [
   {
     id: 'spain',
     name: 'Catalan Circuit',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'high',
     country: 'Spain',
-    difficulty: 4,
+    difficulty: 5,
     laps: 5,
     width: 14,
     grip: 1.0,
@@ -157,8 +195,10 @@ export const TRACKS = [
   {
     id: 'england',
     name: 'Northampton Fields',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'low',
     country: 'England',
-    difficulty: 5,
+    difficulty: 6,
     laps: 5,
     width: 14,
     grip: 0.99,
@@ -188,8 +228,10 @@ export const TRACKS = [
   {
     id: 'usa',
     name: 'Lone Star Circuit',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'veryHigh',
     country: 'USA',
-    difficulty: 6,
+    difficulty: 7,
     laps: 5,
     width: 14,
     grip: 0.98,
@@ -220,10 +262,89 @@ export const TRACKS = [
   },
 
   {
+    id: 'singapore',
+    name: 'Singapore',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'extreme',
+    country: 'Singapore',
+    difficulty: 8,
+    laps: 5,
+    width: 12,
+    grip: 0.97,
+    topSpeed: 86,
+    barrierOffset: 3.2,              // a street circuit: walls on both sides
+    scenery: { grass: '#5a6658', sky: '#b4ccd8', skyTop: '#4f86b4', hills: '#3f5a46' },
+    notes: 'Velocita\'s straights and chicanes squeezed between city walls. Tight, technical and relentless.',
+    // Anticlockwise. Built like Velocita - straights broken up by chicanes - but every
+    // corner is slow and square, the chicanes are tighter, and the walls are close.
+    segments: [
+      { s: 380, fix: true },           // main straight
+      { r: 22, a: -80 }, { r: 26, a: 60 }, { r: 24, a: -70 }, // T1-T3 snake
+      { s: 260 },
+      { r: 45, a: 45 },                // fast right kink
+      { s: 420 },
+      { r: 18, a: -90 },               // tight left
+      { s: 160 },
+      { r: 20, a: 90 },                // right
+      { s: 140 },
+      { r: 20, a: -90 },               // left
+      { s: 300 },
+      { r: 26, a: -60 }, { r: 26, a: 60 }, // chicane
+      { s: 220 },
+      { r: 16, a: -95 },               // the slowest corner of the lap
+      { s: 360 },                      // bridge straight
+      { r: 22, a: 70 }, { r: 22, a: -70 }, // chicane
+      { s: 180 },
+      { r: 22, a: -90 },
+      { s: 200 },
+      { r: 35, a: -40 },               // final left onto the straight
+      { s: 120 },
+    ],
+  },
+
+  {
+    id: 'miami',
+    name: 'Miami',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'extreme',
+    country: 'USA',
+    difficulty: 9,
+    laps: 5,
+    width: 13.5,
+    grip: 0.98,
+    topSpeed: 93,
+    barrierOffset: 6.0,              // a temporary circuit: walls, but some run-off
+    scenery: { grass: '#5f8a4a', sky: '#9fd4f2', skyTop: '#2f86d0', hills: '#3f7a46' },
+    notes: 'A huge back straight, quick esses and one fiddly, walled chicane. Just short of Suzuka.',
+    // Anticlockwise.
+    segments: [
+      { s: 560, fix: true },           // main straight
+      { r: 40, a: -90 },               // T1 left
+      { s: 120 },
+      { r: 55, a: 60 }, { r: 55, a: -60 }, // quick esses
+      { s: 300 },
+      { r: 70, a: -75 },
+      { s: 380 },
+      { r: 24, a: -70 }, { r: 20, a: 70 }, // the tight, walled chicane
+      { s: 180 },
+      { r: 30, a: -105 },              // slow left onto the back straight
+      { s: 900 },                      // the long back straight
+      { r: 28, a: -90 },               // heavy braking at the end of it
+      { s: 160 },
+      { r: 60, a: 50 },
+      { s: 200 },
+      { r: 45, a: -50 },               // final left onto the straight
+      { s: 150 },
+    ],
+  },
+
+  {
     id: 'japan',
     name: 'Suzuka Highlands',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'medium',
     country: 'Japan',
-    difficulty: 7,
+    difficulty: 10,
     laps: 5,
     width: 13.5,
     grip: 0.99,
@@ -261,8 +382,10 @@ export const TRACKS = [
   {
     id: 'canada',
     name: 'Ile Saint Circuit',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'medium',
     country: 'Canada',
-    difficulty: 8,
+    difficulty: 11,
     laps: 5,
     width: 13,
     grip: 0.98,
@@ -294,8 +417,10 @@ export const TRACKS = [
   {
     id: 'monaco',
     name: 'Harbour Streets',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'medium',
     country: 'Monaco',
-    difficulty: 9,
+    difficulty: 12,
     laps: 5,
     width: 10.5,
     grip: 0.97,
@@ -328,6 +453,42 @@ export const TRACKS = [
       { s: 70 },
       { r: 35, a: 45 },                // final right onto the straight
       { s: 110 },
+    ],
+  },
+  {
+    id: 'toronto',
+    name: 'Toronto',
+    // How hot it runs: sets how fast the cars heat up (race/temperature.js).
+    heat: 'high',
+    country: 'Canada',
+    difficulty: 13,
+    laps: 5,
+    width: 10,
+    grip: 0.96,
+    topSpeed: 80,
+    barrierOffset: 2.4,              // walls on both sides, closer even than Monaco
+    scenery: { grass: '#5e665a', sky: '#b8cfe0', skyTop: '#4c80ae', hills: '#4a5a4c', trees: false },
+    notes: 'The hardest lap of all: narrower than Monaco, walls everywhere, and the tightest hairpin on the calendar.',
+    segments: [
+      { s: 260, fix: true },
+      { r: 14, a: 95 },                // T1: a near-hairpin right, straight off the line
+      { s: 150 },
+      { r: 18, a: -85 },               // left
+      { s: 220 },
+      { r: 22, a: 90 },                // right
+      { s: 120 },
+      { r: 30, a: -60 }, { r: 30, a: 60 }, // chicane between the walls
+      { s: 180 },
+      { r: 11, a: 175 },               // the hairpin: slower than Monaco's
+      { s: 300 },
+      { r: 25, a: -70 }, { r: 25, a: 70 }, // chicane
+      { s: 140 },
+      { r: 16, a: 90 },
+      { s: 100 },
+      { r: 20, a: -80 },
+      { s: 160 },
+      { r: 18, a: 75 },                // final right onto the straight
+      { s: 160 },
     ],
   },
 ];

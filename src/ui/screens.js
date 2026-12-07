@@ -9,97 +9,25 @@
 import { TEAMS, teamName, driverName, findTeam } from '../data/teams.js';
 import { TRACKS } from '../data/tracks.js';
 import { solveClosure } from '../track/trackGeometry.js';
-import { teamBadgeCanvas, driverPortraitCanvas } from '../render/carModel.js';
+import { teamBadgeCanvas, driverPortraitCanvas, f1CarCanvas } from '../render/carModel.js';
 import { STEERING_LEVELS, DEFAULT_STEERING_LEVEL } from '../physics/vehicle.js';
 import { RACE_LENGTHS, DEFAULT_RACE_LENGTH } from '../race/raceState.js';
+import { stopSecondsFor, stopSecondsRange } from '../race/pitStrategy.js';
 import { formatTime } from './hud.js';
-import { MAX_NAME, ordinal, cleanName, PRIZE_COST } from '../profiles.js';
+import {
+  MAX_NAME, ordinal, cleanName, PRIZE_COST, podiumPointsFor, rankProfiles,
+} from '../profiles.js';
 import { customEntry } from '../data/teams.js';
 import { CALENDAR } from '../championship.js';
-import { controlLabel } from '../input.js';
+import { PENALTY_TYPES, normalisePenalties } from '../race/penalties.js';
+import { EVENT_TIMES, normaliseEventTime } from '../data/eventTimes.js';
+import { heatLevelOf } from '../race/temperature.js';
+import { controlLabel, classicLabel } from '../input.js';
+import { clear, el, header, hint, hideUI, makeSelectable } from './dom.js';
+import { driversChampionPanel } from './weekendScreens.js';
+import { onSettingsChange } from './settings.js';
 
-const root = () => document.getElementById('ui');
-
-function clear() {
-  const el = root();
-  el.innerHTML = '';
-  el.classList.remove('hidden');
-  return el;
-}
-
-export function hideUI() {
-  root().classList.add('hidden');
-  root().innerHTML = '';
-}
-
-function el(tag, className, text) {
-  const e = document.createElement(tag);
-  if (className) e.className = className;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
-
-/**
- * Wires arrow-key and mouse navigation over a list of cards.
- *
- * onChoose may return the string 'stay' to keep the screen open - used by settings
- * that are adjusted in place rather than confirming and moving on.
- *
- * @returns a teardown function
- */
-function makeSelectable(cards, { columns, onChoose, onCancel, onFocusChange, initialFocus = 0 }) {
-  let focus = Math.max(0, Math.min(cards.length - 1, initialFocus));
-  const apply = () => {
-    cards.forEach((c, i) => c.classList.toggle('focused', i === focus));
-    cards[focus]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    onFocusChange?.(focus);
-  };
-
-  const move = (delta) => {
-    focus = (focus + delta + cards.length) % cards.length;
-    apply();
-  };
-
-  const onKey = (e) => {
-    // While a name is being typed, the keyboard belongs to the text box.
-    if (e.target && e.target.tagName === 'INPUT') return;
-    switch (e.key) {
-      case 'ArrowRight': case 'd': case 'D': move(1); break;
-      case 'ArrowLeft': case 'a': case 'A': move(-1); break;
-      case 'ArrowDown': case 's': case 'S': move(columns); break;
-      case 'ArrowUp': case 'w': case 'W': move(-columns); break;
-      case 'Enter': case ' ':
-        e.preventDefault();
-        onChoose(focus);
-        break;
-      case 'Escape':
-        onCancel?.();
-        break;
-      default: return;
-    }
-    e.preventDefault();
-  };
-
-  window.addEventListener('keydown', onKey);
-  cards.forEach((card, i) => {
-    card.addEventListener('mouseenter', () => { focus = i; apply(); });
-    card.addEventListener('click', () => { focus = i; apply(); onChoose(i); });
-  });
-  apply();
-
-  return () => window.removeEventListener('keydown', onKey);
-}
-
-function header(title, subtitle) {
-  const h = el('div', 'screen-header');
-  h.appendChild(el('h1', null, title));
-  if (subtitle) h.appendChild(el('p', 'subtitle', subtitle));
-  return h;
-}
-
-function hint(text) {
-  return el('div', 'hint', text);
-}
+export { hideUI };
 
 /* --------------------------- choose a device ----------------------- */
 
@@ -179,7 +107,7 @@ export function showTitle(device = 'desktop') {
     wrap.appendChild(brand);
 
     wrap.appendChild(el('p', 'tagline',
-      '7 teams · 14 cars · 9 circuits · single races or a full championship'));
+      `${TEAMS.length} teams · ${TEAMS.length * 2} cars · ${TRACKS.length} circuits · single races or a full championship`));
 
     const cards = [];
     const grid = el('div', 'mode-grid');
@@ -188,8 +116,28 @@ export function showTitle(device = 'desktop') {
     const modes = device === 'mobile' ? [
       {
         mode: 1, title: 'Start racing',
-        desc: 'You against 13 AI drivers.',
+        desc: `You against ${TEAMS.length * 2 - 1} AI drivers.`,
         keys: 'Joystick on the left · accelerate, brake and camera on the right',
+      },
+      {
+        mode: 'championship', title: 'Championship',
+        desc: 'Full race weekends: practice, qualifying, then the race.',
+        keys: `All ${TRACKS.length} circuits · chase the world drivers' title`,
+      },
+      {
+        mode: 'mycard', title: 'My Driver Card',
+        desc: 'Your own F1 driver card, rated on your real results.',
+        keys: 'Team, number, flag and your photo',
+      },
+      {
+        mode: 'rankings', title: 'Rankings',
+        desc: 'Every driver with an account, ranked.',
+        keys: 'Titles, then wins, podiums and fastest laps',
+      },
+      {
+        mode: 'awards', title: 'Awards',
+        desc: 'Track records, and who holds them.',
+        keys: 'Every record anybody on this computer has taken',
       },
       {
         mode: 'device', title: 'Change device',
@@ -199,13 +147,14 @@ export function showTitle(device = 'desktop') {
     ] : [
       {
         mode: 1, title: '1 Player',
-        desc: 'You against 13 AI drivers.',
-        keys: controlLabel(0, 1),
+        desc: `You against ${TEAMS.length * 2 - 1} AI drivers.`,
+        keys: `${controlLabel(0, 1)} · ${classicLabel(0, 1)}`,
       },
       {
         mode: 2, title: '2 Players',
-        desc: 'Split top and bottom, against 12 AI drivers.',
-        keys: `P1 ${controlLabel(0, 2)} · P2 ${controlLabel(1, 2)}`,
+        desc: `Split top and bottom, against ${TEAMS.length * 2 - 2} AI drivers.`,
+        keys: `P1 ${controlLabel(0, 2)} · P2 ${controlLabel(1, 2)}`
+          + ` · classic views on R and Enter`,
       },
       {
         mode: 3, title: '3 Players',
@@ -216,6 +165,26 @@ export function showTitle(device = 'desktop') {
         mode: 4, title: '4 Players',
         desc: 'Quarters: P4 and P1 on top, P3 and P2 below.',
         keys: `P3 ${controlLabel(2, 4)} · P4 ${controlLabel(3, 4)}`,
+      },
+      {
+        mode: 'championship', title: 'Championship',
+        desc: 'Full race weekends: four practice sessions, qualifying, then the race.',
+        keys: `All ${TRACKS.length} circuits · chase the world drivers' title`,
+      },
+      {
+        mode: 'mycard', title: 'My Driver Card',
+        desc: 'Your own F1 driver card, rated on your real results.',
+        keys: 'Team, number, flag and your photo',
+      },
+      {
+        mode: 'rankings', title: 'Rankings',
+        desc: 'Every driver with an account, ranked.',
+        keys: 'Titles, then wins, podiums and fastest laps',
+      },
+      {
+        mode: 'awards', title: 'Awards',
+        desc: 'Track records, and who holds them.',
+        keys: 'Every record anybody on this computer has taken',
       },
       {
         mode: 'device', title: 'Change device',
@@ -232,9 +201,9 @@ export function showTitle(device = 'desktop') {
       grid.appendChild(card);
       cards.push(card);
     }
-    // The player counts sit in one row with "change device" underneath, so the arrow
-    // keys step along the choices and down to the way out.
-    const columns = device === 'mobile' ? 2 : modes.length - 1;
+    // Desktop: the four player counts in a row, then Championship, My Driver Card,
+    // Rankings and Awards, and the way out underneath.
+    const columns = device === 'mobile' ? 2 : 4;
     grid.style.setProperty('--cols', String(columns));
     wrap.appendChild(grid);
     wrap.appendChild(hint(device === 'mobile'
@@ -249,6 +218,223 @@ export function showTitle(device = 'desktop') {
   });
 }
 
+/* ----------------------------- rankings ---------------------------- */
+
+/**
+ * One card per account on this computer, ranked best first (profiles.js
+ * rankProfiles): the place, the name, and the record that earned it.
+ */
+export function showRankings(store) {
+  return new Promise((resolve) => {
+    const ui = clear();
+    const wrap = el('div', 'screen rankings-screen');
+    const rows = rankProfiles(store.list());
+    wrap.appendChild(header('Rankings', rows.length
+      ? `${rows.length} driver${rows.length === 1 ? '' : 's'} with an account. Ranked by `
+        + 'championship titles, then race wins, podiums and fastest laps.'
+      : 'Nobody has an account yet.'));
+
+    if (!rows.length) {
+      wrap.appendChild(el('div', 'storage-warning',
+        'Add an account from the "who’s driving" screen and it will be ranked here.'));
+    }
+
+    const grid = el('div', 'ranking-grid');
+    for (const r of rows) {
+      const card = el('div', `ranking-card rank-${Math.min(r.rank, 4)}`);
+      const top = el('div', 'ranking-top');
+      top.appendChild(el('div', 'ranking-place', ordinal(r.rank)));
+      const who = el('div', 'ranking-who');
+      who.appendChild(el('div', 'ranking-name', r.profile.name));
+      who.appendChild(el('div', 'ranking-sub', r.races
+        ? `${r.races} race${r.races === 1 ? '' : 's'}`
+          + (r.bestFinish ? ` · best finish ${ordinal(r.bestFinish)}` : '')
+        : 'No races yet'));
+      top.appendChild(who);
+      card.appendChild(top);
+
+      const stats = el('div', 'ranking-stats');
+      for (const [label, value] of [
+        ['Titles', r.titles], ['Wins', r.wins], ['Podiums', r.podiums],
+        ['Fastest laps', r.fastestLaps], ['Track records', r.records],
+      ]) {
+        const stat = el('div', 'ranking-stat');
+        stat.appendChild(el('div', 'ranking-value', String(value)));
+        stat.appendChild(el('div', 'ranking-label', label));
+        stats.appendChild(stat);
+      }
+      card.appendChild(stats);
+      grid.appendChild(card);
+    }
+    wrap.appendChild(grid);
+
+    const backCard = el('div', 'card action-card');
+    backCard.appendChild(el('div', 'card-title', 'Back'));
+    backCard.appendChild(el('div', 'card-desc', 'Return to the menu'));
+    const actionsRow = el('div', 'actions');
+    actionsRow.appendChild(backCard);
+    wrap.appendChild(actionsRow);
+    wrap.appendChild(hint('Enter or Esc to go back'));
+    ui.appendChild(wrap);
+
+    const teardown = makeSelectable([backCard], {
+      columns: 1,
+      onChoose: () => { teardown(); resolve(); },
+      onCancel: () => { teardown(); resolve(); },
+    });
+  });
+}
+
+/* ------------------------------ awards ----------------------------- */
+
+/**
+ * Whose awards to look at, and then all of them.
+ *
+ * Both halves live on one screen rather than two: with a handful of accounts the
+ * picker is a single row, and putting it above the list means you can flick between
+ * people and compare without going back and forth.
+ *
+ * Every award is a track record, so every award has a circuit and a time - and the
+ * time is the point of it, which is why it is the biggest thing on the row.
+ *
+ * @returns nothing; settles when the player is done looking
+ */
+export function showAwards(store) {
+  return new Promise((resolve) => {
+    // Which account is being shown. Kept outside the redraw so flicking between
+    // people does not lose your place.
+    let showing = store.lastUsed(0)?.id || store.list()[0]?.id || null;
+
+    const draw = () => {
+      const ui = clear();
+      const wrap = el('div', 'screen awards-screen');
+      const accounts = store.list();
+      const profile = store.get(showing) || accounts[0] || null;
+      if (profile) showing = profile.id;
+
+      wrap.appendChild(header('Awards',
+        'A track record is the fastest lap anybody on this computer has done at a '
+        + 'circuit. They are kept for good - even once somebody goes quicker.'));
+
+      const cards = [];
+      const actions = [];
+
+      /* --- whose --- */
+      if (accounts.length) {
+        const block = el('div', 'setting-block');
+        const head = el('div', 'setting-head');
+        head.appendChild(el('span', 'setting-title', 'Whose awards?'));
+        head.appendChild(el('span', 'setting-note',
+          accounts.length > 1 ? 'Pick a name to see what they have won' : ''));
+        block.appendChild(head);
+
+        const row = el('div', 'setting-row');
+        for (const person of accounts) {
+          const count = person.achievements?.length || 0;
+          const option = el('div', 'setting-option');
+          option.classList.toggle('chosen', person.id === showing);
+          option.appendChild(el('div', 'setting-option-name', person.name));
+          option.appendChild(el('div', 'setting-option-blurb',
+            count ? `${count} award${count === 1 ? '' : 's'}` : 'no awards yet'));
+          row.appendChild(option);
+          cards.push(option);
+          actions.push({ kind: 'show', id: person.id });
+        }
+        block.appendChild(row);
+        wrap.appendChild(block);
+      } else {
+        wrap.appendChild(el('div', 'storage-warning',
+          'There are no accounts on this computer yet. Add one from the '
+          + '"who’s driving" screen and any records they take will appear here.'));
+      }
+
+      /* --- and what they have won --- */
+      const won = [...(profile?.achievements || [])].reverse();
+      if (profile && won.length) {
+        const list = el('div', 'awards-list');
+        for (const a of won) {
+          const track = TRACKS.find((t) => t.id === a.trackId);
+          const standing = store.trackRecord(a.trackId);
+          const stillHolds = standing && standing.profileId === profile.id
+            && Math.abs(standing.time - a.time) < 1e-9;
+
+          const row = el('div', `award-card${stillHolds ? ' standing' : ''}`);
+
+          // The car, drawn in code. Painted in the game's own colours rather than a
+          // team's: an award belongs to the person, not to whoever they drove for.
+          const art = el('div', 'award-art');
+          const car = f1CarCanvas(58, stillHolds
+            ? { primary: '#ffd34d', secondary: '#fff6d8', accent: '#0b1016' }
+            : { primary: '#6d7480', secondary: '#c3c9d2', accent: '#0b1016' });
+          car.className = 'award-car';
+          art.appendChild(car);
+          row.appendChild(art);
+
+          const body = el('div', 'award-body');
+          body.appendChild(el('div', 'award-title', track ? track.name : a.trackId));
+          body.appendChild(el('div', 'award-sub', track ? track.country : ''));
+          body.appendChild(el('div', 'award-how', a.backfilled
+            ? 'From a best lap set before records were kept'
+            : (a.previous
+              ? `Beat ${a.previous.own ? 'their own' : a.previous.name} by `
+                + `${(a.previous.time - a.time).toFixed(3)}s`
+              : 'The first lap anybody had done here')));
+          row.appendChild(body);
+
+          const side = el('div', 'award-side');
+          side.appendChild(el('div', 'award-time', formatTime(a.time)));
+          side.appendChild(el('div', `award-flag${stillHolds ? ' standing' : ''}`,
+            stillHolds ? 'STILL STANDS'
+              : `beaten · now ${standing ? formatTime(standing.time) : '-'}`));
+          row.appendChild(side);
+
+          list.appendChild(row);
+        }
+        wrap.appendChild(list);
+      } else if (profile) {
+        const none = el('div', 'awards-empty');
+        const car = f1CarCanvas(90, { primary: '#3a4048', secondary: '#5b636e', accent: '#0b1016' });
+        car.className = 'award-car';
+        none.appendChild(car);
+        none.appendChild(el('div', 'awards-empty-text',
+          `${profile.name} has not taken a track record yet. Set the fastest lap `
+          + 'anybody here has done at a circuit and it will appear on this page.'));
+        wrap.appendChild(none);
+      }
+
+      /* --- out --- */
+      const backCard = el('div', 'card action-card');
+      backCard.appendChild(el('div', 'card-title', 'Back'));
+      backCard.appendChild(el('div', 'card-desc', 'Return to the menu'));
+      const actionsRow = el('div', 'actions');
+      actionsRow.appendChild(backCard);
+      wrap.appendChild(actionsRow);
+      cards.push(backCard);
+      actions.push({ kind: 'back' });
+
+      wrap.appendChild(hint('Arrow keys to move · Enter to choose · Esc to go back'));
+      ui.appendChild(wrap);
+
+      const teardown = makeSelectable(cards, {
+        columns: Math.max(1, accounts.length),
+        initialFocus: Math.max(0, actions.findIndex(
+          (a) => a.kind === 'show' && a.id === showing)),
+        onChoose: (i) => {
+          const action = actions[i];
+          if (action.kind === 'back') { teardown(); resolve(); return undefined; }
+          showing = action.id;
+          teardown();
+          draw();
+          return 'stay';
+        },
+        onCancel: () => { teardown(); resolve(); },
+      });
+    };
+
+    draw();
+  });
+}
+
 /* --------------------------- who's playing ------------------------- */
 
 /**
@@ -257,17 +443,19 @@ export function showTitle(device = 'desktop') {
  * @param store        ProfileStore
  * @param playerIndex  0 or 1
  * @param takenIds     profiles already claimed by the other player
+ * @param options.title / options.subtitle  other wording, for other uses (My Driver Card)
  * @returns the chosen profile
  */
-export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
+export function showProfileSelect(store, playerIndex, mode, takenIds = [], options = {}) {
   return new Promise((resolve, reject) => {
     const ui = clear();
     const wrap = el('div', 'screen');
 
-    const who = mode > 1 ? `Player ${playerIndex + 1}: who's driving?` : "Who's driving?";
-    wrap.appendChild(header(who,
-      'Your steering, your best laps and your results are saved under your name, '
-      + 'on this computer only.'));
+    const who = options.title
+      || (mode > 1 ? `Player ${playerIndex + 1}: who's driving?` : "Who's driving?");
+    wrap.appendChild(header(who, options.subtitle
+      || ('Your steering, your best laps and your results are saved under your name, '
+      + 'on this computer only.')));
 
     // If the browser will not keep anything, say so plainly rather than letting
     // somebody build up a record that quietly disappears.
@@ -300,6 +488,13 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
       stat('podiums', c.podiums);
       stat('points', profile.prize?.points ?? 0);
       card.appendChild(stats);
+
+      // Records taken. A count only - the detail lives on the achievements screen.
+      const won = profile.achievements?.length || 0;
+      if (won) {
+        card.appendChild(el('div', 'profile-records',
+          `★ ${won} track record${won === 1 ? '' : 's'}`));
+      }
 
       // The prize, when there is one to shout about.
       if (profile.customDriver) {
@@ -339,13 +534,14 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
     actions.push({ kind: 'add' });
 
     wrap.appendChild(grid);
-    const hintLine = hint('Arrow keys to move · Enter to choose · Delete removes a player');
+    const hintLine = hint(
+      'Arrow keys to move · Enter to choose · ⚙ Settings to rename or delete a player');
     wrap.appendChild(hintLine);
     ui.appendChild(wrap);
 
     const finish = (profile) => {
       teardown();
-      window.removeEventListener('keydown', onDelete);
+      unsubscribe();
       store.setLastUsed(playerIndex, profile.id);
       resolve(profile);
     };
@@ -367,31 +563,15 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
       }
     });
 
-    // Delete removes the focused profile, with a confirm step so it cannot happen
-    // by accident - these are somebody's records.
-    let pendingDelete = null;
-    const onDelete = (e) => {
-      if (e.target && e.target.tagName === 'INPUT') return;
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
-      const action = actions[focusIndex()];
-      if (!action || action.kind !== 'pick') return;
-      e.preventDefault();
-      if (pendingDelete === action.profile.id) {
-        store.remove(action.profile.id);
-        teardown();
-        window.removeEventListener('keydown', onDelete);
-        // Rebuild the screen so the list is up to date.
-        showProfileSelect(store, playerIndex, mode, takenIds).then(resolve, reject);
-      } else {
-        pendingDelete = action.profile.id;
-        hintLine.textContent = `Press Delete again to remove "${action.profile.name}" `
-          + 'and all of their records';
-      }
-    };
-    window.addEventListener('keydown', onDelete);
-
-    let currentFocus = 0;
-    const focusIndex = () => currentFocus;
+    /* Renaming and deleting live behind the settings gear, where the password is
+     * asked for. This screen only has to notice when one of them has happened and
+     * draw itself again, so a name that has just changed is not left stale on the
+     * card in front of the person who changed it. */
+    const unsubscribe = onSettingsChange(() => {
+      teardown();
+      unsubscribe();
+      showProfileSelect(store, playerIndex, mode, takenIds).then(resolve, reject);
+    });
 
     // Start on whoever played as this player last time.
     const previous = store.lastUsed(playerIndex);
@@ -402,13 +582,6 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
     const teardown = makeSelectable(cards, {
       columns: 3,
       initialFocus: startAt,
-      onFocusChange: (i) => {
-        currentFocus = i;
-        if (pendingDelete) {
-          pendingDelete = null;
-          hintLine.textContent = 'Arrow keys to move · Enter to choose · Delete removes a player';
-        }
-      },
       onChoose: (i) => {
         const action = actions[i];
         if (action.kind === 'add') { beginAdd(); return 'stay'; }
@@ -417,7 +590,7 @@ export function showProfileSelect(store, playerIndex, mode, takenIds = []) {
       },
       onCancel: () => {
         teardown();
-        window.removeEventListener('keydown', onDelete);
+        unsubscribe();
         reject(new Error('cancelled'));
       },
     });
@@ -545,7 +718,7 @@ export function showEventSelect(saved = null) {
     const ui = clear();
     const wrap = el('div', 'screen');
     wrap.appendChild(header('What are we racing?',
-      'A single race, or a whole championship across all nine circuits.'));
+      `A single race, or a whole championship across all ${TRACKS.length} circuits.`));
 
     const choices = [];
     const cards = [];
@@ -572,7 +745,7 @@ export function showEventSelect(saved = null) {
     }
 
     add('season', saved ? 'Start a new championship' : 'Championship',
-      'All nine circuits, one after another. Points after every race - '
+      `All ${TRACKS.length} circuits, one after another. Points after every race - `
       + 'the team with the most points at the end wins.',
       '25 points for a win, down to 1 for tenth, plus 1 for the fastest lap');
 
@@ -601,12 +774,12 @@ export function showEventSelect(saved = null) {
  *
  * @returns { laps }
  */
-export function showSeasonSetup() {
+export function showSeasonSetup(profiles = []) {
   return new Promise((resolve, reject) => {
     const ui = clear();
     const wrap = el('div', 'screen');
     wrap.appendChild(header('The championship',
-      `${CALENDAR.length} races, 14 drivers, 7 teams. Every race counts.`));
+      `${CALENDAR.length} races, ${TEAMS.length * 2} drivers, ${TEAMS.length} teams. Every race counts.`));
 
     const lengths = RACE_LENGTHS.filter((r) => !r.practice);
     let laps = lengths.some((r) => r.laps === rememberedLaps)
@@ -616,7 +789,7 @@ export function showSeasonSetup() {
     const head = el('div', 'setting-head');
     head.appendChild(el('span', 'setting-title', 'How long is each race?'));
     head.appendChild(el('span', 'setting-note',
-      'The same for all nine rounds. Three laps is the quick way through a season.'));
+      `The same for all ${CALENDAR.length} rounds. Three laps is the quick way through a season.`));
     block.appendChild(head);
 
     const row = el('div', 'setting-row');
@@ -624,6 +797,13 @@ export function showSeasonSetup() {
       const card = el('div', 'setting-option');
       card.appendChild(el('div', 'setting-option-name', option.name));
       card.appendChild(el('div', 'setting-option-blurb', option.blurb));
+      // A championship race pays a podium exactly as a single race does, so the
+      // choice of length is a choice about points here too - nine times over.
+      card.appendChild(el('div', 'setting-option-prize',
+        `★ ${podiumPointsFor(option.laps)} points for a podium`));
+      const stops = option.stops || 0;
+      card.appendChild(el('div', 'setting-option-note',
+        stops === 1 ? '1 pit stop each' : `${stops} pit stops each`));
       row.appendChild(card);
       return card;
     });
@@ -633,6 +813,12 @@ export function showSeasonSetup() {
     const paint = () => lengths.forEach((option, i) =>
       lapCards[i].classList.toggle('chosen', option.laps === laps));
     paint();
+
+    let eventTime = normaliseEventTime(
+      rememberedEventTime || profiles[0]?.settings.eventTime);
+    const times = eventTimeBlock('Every round of the season is raced at this time of day.');
+    wrap.appendChild(times.block);
+    times.paint(eventTime);
 
     /* --- the calendar --- */
     const calendar = el('div', 'calendar');
@@ -652,13 +838,14 @@ export function showSeasonSetup() {
     const startCard = el('div', 'card action-card wide-action');
     startCard.appendChild(el('div', 'card-title', 'Start the season'));
     startCard.appendChild(el('div', 'card-desc',
-      'Round 1 is the Alpine Ring in Austria, the easiest circuit of the nine.'));
+      `Round 1 is ${TRACKS.find((t) => t.id === CALENDAR[0])?.name || 'the first circuit'}, `
+      + `the easiest circuit of the ${CALENDAR.length}.`));
     wrap.appendChild(startCard);
 
     wrap.appendChild(hint('Arrow keys to move · Enter to choose · Esc to go back'));
     ui.appendChild(wrap);
 
-    const allCards = [...lapCards, startCard];
+    const allCards = [...lapCards, ...times.cards, startCard];
     const teardown = makeSelectable(allCards, {
       columns: lapCards.length,
       initialFocus: Math.max(0, lengths.findIndex((r) => r.laps === laps)),
@@ -669,8 +856,14 @@ export function showSeasonSetup() {
           paint();
           return 'stay';
         }
+        if (i < lapCards.length + times.cards.length) {
+          eventTime = EVENT_TIMES[i - lapCards.length].id;
+          rememberedEventTime = eventTime;
+          times.paint(eventTime);
+          return 'stay';
+        }
         teardown();
-        resolve({ laps });
+        resolve({ laps, eventTime });
         return undefined;
       },
       onCancel: () => { teardown(); reject(new Error('cancelled')); },
@@ -700,7 +893,13 @@ export function showStandings(champ, options = {}) {
     const justRaced = options.justRaced
       ? TRACKS.find((t) => t.id === options.justRaced) : null;
 
-    if (finished) {
+    if (finished && champ.weekend) {
+      /* Championship mode crowns a driver: the World Drivers' Champion and their
+       * team, then every driver's final points, then the constructors. */
+      wrap.appendChild(header('World Drivers\' Champion',
+        `${champ.total} race weekends done · final standings`));
+      wrap.appendChild(driversChampionPanel(drivers[0]));
+    } else if (finished) {
       const champTeam = teams[0];
       const champDriver = drivers[0];
       wrap.appendChild(header('Championship won',
@@ -738,12 +937,13 @@ export function showStandings(champ, options = {}) {
     }
 
     /* --- teams --- */
+    const tables = [];
     const teamTable = el('div', 'standings-table teams');
     teamTable.appendChild(standingsHead('Constructors', ['Pos', 'Team', 'Drivers', 'Pts']));
     for (const row of teams) {
       const line = el('div', 'standings-row');
       line.style.setProperty('--team', row.team.primary);
-      if (finished && row.rank === 1) line.classList.add('champion');
+      if (finished && row.rank === 1 && !champ.weekend) line.classList.add('champion');
       line.appendChild(el('div', 's-pos', String(row.rank)));
 
       const who = el('div', 's-name');
@@ -762,7 +962,7 @@ export function showStandings(champ, options = {}) {
       line.appendChild(pts);
       teamTable.appendChild(line);
     }
-    wrap.appendChild(teamTable);
+    tables.push(teamTable);
 
     /* --- drivers --- */
     const driverTable = el('div', 'standings-table drivers');
@@ -771,6 +971,7 @@ export function showStandings(champ, options = {}) {
       const line = el('div', 'standings-row');
       line.style.setProperty('--team', row.team.primary);
       if (options.playerDriverIds?.includes(row.driver.id)) line.classList.add('player');
+      if (finished && champ.weekend && row.rank === 1) line.classList.add('champion');
       line.appendChild(el('div', 's-pos', String(row.rank)));
 
       const who = el('div', 's-name');
@@ -788,15 +989,20 @@ export function showStandings(champ, options = {}) {
       line.appendChild(pts);
       driverTable.appendChild(line);
     }
-    wrap.appendChild(driverTable);
+    // Championship mode is a drivers' title, so its table comes first.
+    if (champ.weekend) tables.unshift(driverTable); else tables.push(driverTable);
+    for (const t of tables) wrap.appendChild(t);
 
     const actions = el('div', 'actions');
     const cards = [];
     const choices = [];
+    // Championship mode rolls on to the next weekend by itself after a short look at
+    // the table; the countdown is shown on the button and any key choice beats it.
+    const autoSeconds = !finished && champ.weekend ? (options.autoAdvance ?? 12) : 0;
     const buttons = finished
       ? [['Back to the menu', 'quit', 'The season is over - start a new one any time']]
       : [
-        [`Next race: ${next ? next.name : 'go'}`, 'next',
+        [`Next ${champ.weekend ? 'weekend' : 'race'}: ${next ? next.name : 'go'}`, 'next',
           `Round ${champ.round} of ${champ.total} · ${next ? next.country : ''}`],
         ['Stop for now', 'quit', 'The season is saved - carry on next time'],
       ];
@@ -812,10 +1018,29 @@ export function showStandings(champ, options = {}) {
     wrap.appendChild(hint('Arrow keys to move · Enter to select'));
     ui.appendChild(wrap);
 
+    let timer = null;
     const teardown = makeSelectable(cards, {
       columns: cards.length,
-      onChoose: (i) => { teardown(); resolve(choices[i]); },
+      onChoose: (i) => { clearInterval(timer); teardown(); resolve(choices[i]); },
     });
+    if (autoSeconds > 0) {
+      let left = autoSeconds;
+      const desc = cards[0].children[cards[0].children.length - 1];
+      const base = desc.textContent;
+      const show = () => { desc.textContent = `${base} · starts in ${left}s`; };
+      show();
+      timer = setInterval(() => {
+        left--;
+        if (!cards[0].isConnected && cards[0].isConnected !== undefined) {
+          clearInterval(timer);
+          return;
+        }
+        if (left > 0) { show(); return; }
+        clearInterval(timer);
+        teardown();
+        resolve('next');
+      }, 1000);
+    }
   });
 }
 
@@ -848,6 +1073,9 @@ const WHERE = {
   4: ['top right', 'bottom right', 'bottom left', 'top left'],
 };
 
+/** Each seat's penalty choices, remembered between races for anyone without an account. */
+const rememberedPenalties = [];
+
 /**
  * @param playerIndex 0 or 1
  * @param taken       driver ids already claimed by the other player
@@ -862,10 +1090,14 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
       : (mode > 1 ? `Player ${playerIndex + 1}` : 'Choose your driver');
     // In a shared race, remind this player which keys are theirs and where on the
     // screen they will be looking - which is the thing everybody forgets.
+    // The classic switch only exists for players one and two, so it is only
+    // mentioned to the people who have one.
+    const classic = classicLabel(playerIndex, mode);
     const seat = mode > 1
       ? `Player ${playerIndex + 1}${WHERE[mode]?.[playerIndex] ? `, ${WHERE[mode][playerIndex]}` : ''}`
-        + ` · ${controlLabel(playerIndex, mode)}`
-      : `Pick your steering, then a driver. The ${14 - mode} AI cars take every other driver.`;
+        + ` · ${controlLabel(playerIndex, mode)}${classic ? ` · ${classic}` : ''}`
+      : `Pick your steering and penalties, then a driver. The ${TEAMS.length * 2 - mode} AI cars take every other driver.`
+        + `${classic ? ` ${classic[0].toUpperCase()}${classic.slice(1)}.` : ''}`;
     wrap.appendChild(header(who, seat));
 
     /* --- steering sensitivity --- */
@@ -897,6 +1129,46 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
       });
     };
     paintSteering();
+
+    /* --- race penalties: a checklist, each one switched on or off on its own --- */
+    let penalties = normalisePenalties(
+      profile?.settings.penalties || rememberedPenalties[playerIndex]);
+
+    const penBlock = el('div', 'setting-block penalty-block');
+    const penHead = el('div', 'setting-head');
+    penHead.appendChild(el('span', 'setting-title', 'Race Penalties'));
+    penHead.appendChild(el('span', 'setting-note',
+      'Ticked means the stewards will hand out that penalty to you. Time penalties are added at the flag.'));
+    penBlock.appendChild(penHead);
+
+    const penRow = el('div', 'setting-row penalty-row');
+    const penBoxes = [];
+    const penCards = PENALTY_TYPES.map((type) => {
+      const card = el('div', 'setting-option penalty-option');
+      card.setAttribute('role', 'checkbox');
+      card.setAttribute('data-penalty', type.id);
+      const line = el('div', 'penalty-line');
+      const tick = el('span', 'penalty-box');
+      penBoxes.push(tick);
+      line.appendChild(tick);
+      line.appendChild(el('span', 'setting-option-name', type.name));
+      card.appendChild(line);
+      card.appendChild(el('div', 'setting-option-blurb', type.blurb));
+      penRow.appendChild(card);
+      return card;
+    });
+    penBlock.appendChild(penRow);
+    wrap.appendChild(penBlock);
+
+    const paintPenalties = () => {
+      PENALTY_TYPES.forEach((type, i) => {
+        const on = !!penalties[type.id];
+        penCards[i].classList.toggle('checked', on);
+        penCards[i].setAttribute('aria-checked', on ? 'true' : 'false');
+        penBoxes[i].textContent = on ? '✓' : '';
+      });
+    };
+    paintPenalties();
 
     const grid = el('div', 'team-grid');
     const cards = [];
@@ -950,6 +1222,16 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
       badge.className = 'badge';
       teamCard.appendChild(badge);
       teamCard.appendChild(el('div', 'team-name', teamName(team)));
+      /* How quick this team's crew are. It is the one thing that separates the teams
+       * in the pits, and it is worth more than a second a stop between the best and
+       * the worst - so it belongs where the team is being chosen. */
+      const crew = el('div', 'team-crew');
+      crew.appendChild(el('span', 'team-crew-label', 'Pit crew'));
+      crew.appendChild(el('span', 'team-crew-time', `${stopSecondsFor(team).toFixed(2)}s`));
+      if (stopSecondsFor(team) === stopSecondsRange().fastest) {
+        crew.appendChild(el('span', 'team-crew-flag', 'FASTEST'));
+      }
+      teamCard.appendChild(crew);
 
       const drivers = el('div', 'driver-row');
       for (const driver of team.drivers) {
@@ -960,7 +1242,10 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
         dCard.appendChild(portrait);
         const info = el('div', 'driver-info');
         info.appendChild(el('div', 'driver-name', driverName(driver)));
-        info.appendChild(el('div', 'driver-num', `#${driver.number}`));
+        // Some teams race without car numbers on show (number: null): give the
+        // three-letter code there instead.
+        info.appendChild(el('div', 'driver-num',
+          driver.number == null ? driver.code : `#${driver.number}`));
         const bars = el('div', 'stat-bars');
         bars.appendChild(statBar('Pace', driver.skill));
         bars.appendChild(statBar('Consistency', driver.consistency));
@@ -985,9 +1270,10 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
     // The steering options join the same arrow-key list as the drivers, so there is
     // only ever one way to get around this screen. Choosing one sets the value and
     // stays put; choosing a driver confirms and starts the race.
-    const allCards = [...steerCards, ...cards];
+    const allCards = [...steerCards, ...penCards, ...cards];
     const allOptions = [
       ...STEERING_LEVELS.map((l) => ({ kind: 'steering', id: l.id })),
+      ...PENALTY_TYPES.map((t) => ({ kind: 'penalty', id: t.id })),
       ...options,
     ];
 
@@ -1003,8 +1289,16 @@ export function showDriverSelect(playerIndex, taken, mode, profile = null) {
           paintSteering();
           return 'stay';
         }
+        if (choice.kind === 'penalty') {
+          penalties = { ...penalties, [choice.id]: !penalties[choice.id] };
+          rememberedPenalties[playerIndex] = penalties;
+          paintPenalties();
+          return 'stay';
+        }
         teardown();
-        resolve({ ...choice, steering });
+        // The penalties go with the driver: they are saved as the race starts, and
+        // only the ones ticked here are enforced in it.
+        resolve({ ...choice, steering, penalties: { ...penalties } });
         return undefined;
       },
       onCancel: () => { teardown(); reject(new Error('cancelled')); },
@@ -1028,6 +1322,33 @@ function statBar(label, value) {
 
 /** Remembered between races. */
 let rememberedLaps = DEFAULT_RACE_LENGTH;
+let rememberedEventTime = null;
+/** Whether single races start with a qualifying session (remembered for the session). */
+let rememberedQualifying = false;
+
+/**
+ * The Day / Evening / Night picker, shared by the single-race and season screens.
+ * @returns { block, cards, paint(id) }
+ */
+function eventTimeBlock(note) {
+  const block = el('div', 'setting-block');
+  const head = el('div', 'setting-head');
+  head.appendChild(el('span', 'setting-title', 'Event time'));
+  head.appendChild(el('span', 'setting-note', note));
+  block.appendChild(head);
+  const row = el('div', 'setting-row');
+  const cards = EVENT_TIMES.map((time) => {
+    const card = el('div', `setting-option event-time event-${time.id}`);
+    card.appendChild(el('div', 'setting-option-name', time.name));
+    card.appendChild(el('div', 'setting-option-blurb', time.blurb));
+    row.appendChild(card);
+    return card;
+  });
+  block.appendChild(row);
+  const paint = (id) => EVENT_TIMES.forEach((time, i) =>
+    cards[i].classList.toggle('chosen', time.id === id));
+  return { block, cards, paint };
+}
 
 /** @returns { trackId, laps } */
 export function showTrackSelect(profiles = []) {
@@ -1042,7 +1363,8 @@ export function showTrackSelect(profiles = []) {
     const lapHead = el('div', 'setting-head');
     lapHead.appendChild(el('span', 'setting-title', 'Race length'));
     lapHead.appendChild(el('span', 'setting-note',
-      'All except the 5-lap race include a compulsory pit stop for fresh tyres'));
+      'All except the 5-lap race include a compulsory stop for fresh tyres, and every '
+      + 'car makes the same number. A longer race pays more prize points for a podium.'));
     lapBlock.appendChild(lapHead);
 
     const lapRow = el('div', 'setting-row');
@@ -1051,6 +1373,17 @@ export function showTrackSelect(profiles = []) {
       const card = el('div', 'setting-option');
       card.appendChild(el('div', 'setting-option-name', option.name));
       card.appendChild(el('div', 'setting-option-blurb', option.blurb));
+      // What a podium here is worth, so the choice is made knowing it. Practice has
+      // nobody to finish ahead of, so it pays nothing and says nothing.
+      if (!option.practice) {
+        card.appendChild(el('div', 'setting-option-prize',
+          `★ ${podiumPointsFor(option.laps)} points for a podium`));
+        // Read from the race's own strategy code, so the menu can never promise a
+        // number of stops the race does not then run.
+        const stops = option.stops || 0;
+        card.appendChild(el('div', 'setting-option-note',
+          stops === 1 ? '1 pit stop each' : `${stops} pit stops each`));
+      }
       lapRow.appendChild(card);
       lapCards.push(card);
     }
@@ -1063,6 +1396,38 @@ export function showTrackSelect(profiles = []) {
       });
     };
     paintLaps();
+
+    /* --- event time --- */
+    let eventTime = normaliseEventTime(
+      rememberedEventTime || profiles[0]?.settings.eventTime);
+    const times = eventTimeBlock(
+      'Lights the whole circuit - the sky, the road, the stands and the cars.');
+    wrap.appendChild(times.block);
+    times.paint(eventTime);
+
+    /* --- qualifying --- */
+    let qualifying = rememberedQualifying;
+    const qBlock = el('div', 'setting-block');
+    const qHead = el('div', 'setting-head');
+    qHead.appendChild(el('span', 'setting-title', 'Qualifying'));
+    qHead.appendChild(el('span', 'setting-note',
+      'Drive a timed session first: your fastest valid lap decides where you start.'));
+    qBlock.appendChild(qHead);
+    const qRow = el('div', 'setting-row');
+    const qCards = [
+      [false, 'Straight to the race', 'The grid is set for you'],
+      [true, 'Qualifying first', 'Everyone sets a lap time; fastest starts on pole'],
+    ].map(([value, name, blurb]) => {
+      const c = el('div', 'setting-option qualifying-option');
+      c.appendChild(el('div', 'setting-option-name', name));
+      c.appendChild(el('div', 'setting-option-blurb', blurb));
+      qRow.appendChild(c);
+      return c;
+    });
+    qBlock.appendChild(qRow);
+    wrap.appendChild(qBlock);
+    const paintQualifying = () => qCards.forEach((c, i) => c.classList.toggle('chosen', (i === 1) === qualifying));
+    paintQualifying();
 
     const grid = el('div', 'track-grid');
     const cards = [];
@@ -1083,11 +1448,19 @@ export function showTrackSelect(profiles = []) {
       const diff = el('div', 'difficulty');
       diff.appendChild(el('span', 'diff-label', 'Difficulty'));
       const pips = el('span', 'pips');
-      for (let d = 0; d < 9; d++) {
+      const most = Math.max(...TRACKS.map((x) => x.difficulty));
+      for (let d = 0; d < most; d++) {
         pips.appendChild(el('span', 'pip' + (d < t.difficulty ? ' on' : '')));
       }
       diff.appendChild(pips);
       card.appendChild(diff);
+
+      // How hot it runs, which is how fast the engines heat up (race/temperature.js).
+      const heat = heatLevelOf(t);
+      const heatRow = el('div', `heat-level heat-${t.heat || 'medium'}`);
+      heatRow.appendChild(el('span', 'diff-label', 'Heat'));
+      heatRow.appendChild(el('span', 'heat-name', heat.name));
+      card.appendChild(heatRow);
 
       card.appendChild(el('div', 'card-desc', t.notes || ''));
 
@@ -1115,7 +1488,10 @@ export function showTrackSelect(profiles = []) {
       const option = RACE_LENGTHS.find((r) => r.laps === laps) || RACE_LENGTHS[0];
       let note;
       if (option.practice) note = 'Practice · 1 lap on your own';
-      else if (option.pitLap) note = `${option.laps} laps · pit stop on lap ${option.pitLap}`;
+      else if (option.stops) {
+        const stops = option.stops || 0;
+        note = `${option.laps} laps · ${stops} pit stop${stops === 1 ? '' : 's'} each`;
+      }
       else note = `${option.laps} laps`;
       for (const card of cards) card.__lapNote.textContent = note;
     };
@@ -1134,7 +1510,8 @@ export function showTrackSelect(profiles = []) {
 
     // Race length joins the same arrow-key list as the circuits: choosing a length
     // sets it and stays put, choosing a circuit starts the race.
-    const allCards = [...lapCards, ...cards];
+    const allCards = [...lapCards, ...times.cards, ...qCards, ...cards];
+    const settingCount = lapCards.length + times.cards.length + qCards.length;
     const teardown = makeSelectable(allCards, {
       columns: RACE_LENGTHS.length,
       initialFocus: Math.max(0, RACE_LENGTHS.findIndex((r) => r.laps === laps)),
@@ -1146,8 +1523,23 @@ export function showTrackSelect(profiles = []) {
           paintCards();
           return 'stay';
         }
+        if (i >= lapCards.length + times.cards.length && i < settingCount) {
+          qualifying = i - lapCards.length - times.cards.length === 1;
+          rememberedQualifying = qualifying;
+          paintQualifying();
+          return 'stay';
+        }
+        if (i < settingCount) {
+          eventTime = EVENT_TIMES[i - lapCards.length].id;
+          rememberedEventTime = eventTime;
+          times.paint(eventTime);
+          return 'stay';
+        }
         teardown();
-        resolve({ trackId: available[i - lapCards.length].id, laps });
+        // A practice lap is on your own: there is nobody to qualify against.
+        const practice = RACE_LENGTHS.find((r) => r.laps === laps)?.practice;
+        resolve({ trackId: available[i - settingCount].id, laps, eventTime,
+          qualifying: qualifying && !practice });
         return undefined;
       },
       onCancel: () => { teardown(); reject(new Error('cancelled')); },
@@ -1267,9 +1659,38 @@ export function showResults(race, track, options = {}) {
             ? `New personal best here, by ${(report.previousBest - report.bestLap).toFixed(3)}s`
             : 'First time round this circuit')
           : `Your best here is ${formatTime(report.previousBest)}`));
+        /* The record, if this lap took it. Says the circuit and the time, because an
+         * achievement nobody can read the detail of is just a badge. */
+        if (report.achievement) {
+          const a = report.achievement;
+          const box2 = el('div', 'report-record');
+          box2.appendChild(el('div', 'record-title', '★ TRACK RECORD'));
+          box2.appendChild(el('div', 'record-where',
+            `${track.name} · ${formatTime(a.time)}`));
+          if (a.previous) {
+            const by = a.previous.time - a.time;
+            box2.appendChild(el('div', 'record-beat',
+              `Beat ${a.previous.own ? 'your own' : a.previous.name + "'s"} `
+              + `${formatTime(a.previous.time)} by ${by.toFixed(3)}s`));
+          } else {
+            box2.appendChild(el('div', 'record-beat', a.backfilled
+              ? 'From a best lap set before records were kept'
+              : 'The first time anybody has lapped here'));
+          }
+          box.appendChild(box2);
+        }
         if (report.prizeGained) {
+          // Worth saying which race length paid it: the same podium is worth four
+          // times as much over ten laps as over three, and that is the point of it.
           box.appendChild(el('div', 'report-prize',
-            `★ +${report.prizeGained} prize points · ${report.prizePoints} of ${PRIZE_COST}`));
+            `★ +${report.prizeGained} prize points for a ${race.laps}-lap podium`
+            + ` · ${report.prizePoints} of ${PRIZE_COST}`));
+        }
+        if (report.rating != null && !race.practice) {
+          const diff = report.rating - (report.ratingBefore ?? report.rating);
+          box.appendChild(el('div', 'report-rating',
+            `Driver card rating ${report.rating}`
+            + (diff ? ` (${diff > 0 ? '+' : ''}${diff})` : '')));
         }
         const c = report.profile.career;
         box.appendChild(el('div', 'report-career',
@@ -1285,7 +1706,8 @@ export function showResults(race, track, options = {}) {
     const columns = [
       ['c-pos', 'Pos'], ['c-driver', 'Driver'], ['c-team', 'Team'],
       ['c-time', 'Race time'], ['c-lap', 'Fastest lap'], ['c-avg', 'Avg speed'],
-      ['c-top', 'Top speed'], ['c-ot', 'Overtakes'], ['c-spin', 'Spins'],
+      ['c-top', 'Top speed'], ['c-stops', 'Stops'], ['c-ot', 'Overtakes'],
+      ['c-spin', 'Spins'],
     ];
     if (scored) columns.push(['c-pts', 'Points']);
     for (const [cls, label] of columns) head.appendChild(el('div', cls, label));
@@ -1323,7 +1745,13 @@ export function showResults(race, track, options = {}) {
         : (r.lapsDown >= 1
           ? `+${r.lapsDown} lap${r.lapsDown > 1 ? 's' : ''}`
           : `+${(r.totalTime - leaderTime).toFixed(3)}`);
-      row.appendChild(el('div', 'c-time', timeText));
+      const timeCell = el('div', 'c-time', timeText);
+      if (r.penaltySeconds > 0) {
+        const pen = el('span', 'pen-tag', `+${r.penaltySeconds}s pen`);
+        pen.title = r.penalties.map((p) => `${p.seconds}s - ${p.reason}`).join('\n');
+        timeCell.appendChild(pen);
+      }
+      row.appendChild(timeCell);
 
       const lapCell = el('div', 'c-lap', formatTime(r.bestLap));
       if (fastest && fastest === r.car) lapCell.classList.add('purple');
@@ -1331,6 +1759,7 @@ export function showResults(race, track, options = {}) {
 
       row.appendChild(el('div', 'c-avg', `${r.averageSpeed.toFixed(0)} km/h`));
       row.appendChild(el('div', 'c-top', `${r.topSpeed.toFixed(0)} km/h`));
+      row.appendChild(el('div', 'c-stops', String(r.pitStops)));
       row.appendChild(el('div', 'c-ot', String(r.overtakes)));
       row.appendChild(el('div', 'c-spin', String(r.spins)));
 
@@ -1355,13 +1784,18 @@ export function showResults(race, track, options = {}) {
         champ.complete ? 'See who won the championship'
           : `Then on to round ${champ.round} of ${champ.total}`],
       ['Watch the replay', 'replay', 'One minute of your best moments'],
+      ['Movie', 'movie', 'The whole race, start to finish, in your hands'],
     ] : [
       ['Watch the replay', 'replay', 'One minute of your best moments'],
+      ['Movie', 'movie', 'The whole race, start to finish, in your hands'],
       ['Race again', 'again', 'Same circuit, same driver'],
       ['Back to menu', 'menu', 'Pick a new driver or circuit'],
     ];
     for (const [label, action, desc] of buttons) {
       if (action === 'replay' && !options.canReplay) continue;
+      // The film is built from the same snapshots as the replay. No snapshots, no
+      // film - which only happens if the race was over before it began.
+      if (action === 'movie' && !options.canWatchMovie) continue;
       const b = el('div', 'card action-card');
       b.appendChild(el('div', 'card-title', label));
       b.appendChild(el('div', 'card-desc', desc));

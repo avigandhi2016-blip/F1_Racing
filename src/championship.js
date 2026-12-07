@@ -5,8 +5,8 @@
  * each team's points are its two drivers' points added together. When the last race
  * is done, the team with the most points wins the championship.
  *
- * Points are awarded to every one of the 14 drivers, human or AI, so a season is
- * really a record of the 14 cars rather than of whoever happens to be playing. That
+ * Points are awarded to every one of the 22 drivers, human or AI, so a season is
+ * really a record of the 22 cars rather than of whoever happens to be playing. That
  * means a half-finished season can be picked up again later even if somebody chooses
  * a different driver for the next round.
  *
@@ -25,7 +25,7 @@ export const POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 /** One extra point for the fastest lap, but only inside the points. */
 export const FASTEST_LAP_POINT = 1;
 
-/** The calendar: all nine circuits, easiest first - the same order as the menu. */
+/** The calendar: every circuit, easiest first - the same order as the menu. */
 export const CALENDAR = TRACKS.map((t) => t.id);
 
 const FORMAT_VERSION = 1;
@@ -35,8 +35,18 @@ export class Championship {
    * @param opts.laps    laps per race, the same for every round
    * @param opts.rounds  circuit ids in order (defaults to the full calendar)
    */
-  constructor({ laps = 5, rounds = CALENDAR, results = [], customs = [], id = null } = {}) {
+  constructor({
+    laps = 5, rounds = CALENDAR, results = [], customs = [], id = null, eventTime = 'day',
+    weekend = false, practiceMinutes = 2,
+  } = {}) {
+    /* A Championship-mode season: every round is a full weekend - four practice
+     * sessions, qualifying, then the race from the grid qualifying set. Saved apart
+     * from an ordinary season, so the two never overwrite each other. */
+    this.weekend = !!weekend;
+    this.practiceMinutes = practiceMinutes;
     this.laps = laps;
+    // Day, evening or night: the same for every round, like the race length.
+    this.eventTime = eventTime || 'day';
     this.rounds = [...rounds];
     this.results = results.map((r) => ({ ...r }));
     /**
@@ -64,6 +74,9 @@ export class Championship {
       results,
       customs: Array.isArray(json.customs) ? json.customs : [],
       id: json.id,
+      eventTime: json.eventTime || 'day',
+      weekend: !!json.weekend,
+      practiceMinutes: json.practiceMinutes || 2,
     });
   }
 
@@ -72,6 +85,9 @@ export class Championship {
       version: FORMAT_VERSION,
       id: this.id,
       laps: this.laps,
+      eventTime: this.eventTime,
+      weekend: this.weekend,
+      practiceMinutes: this.practiceMinutes,
       rounds: this.rounds,
       results: this.results,
       customs: this.customs,
@@ -85,7 +101,7 @@ export class Championship {
   }
 
   /**
-   * The 14 cars this season is contested by - the regular field with any custom
+   * The 22 cars this season is contested by - the regular field with any custom
    * drivers put into their team's seats.
    */
   entries() { return fieldWithCustoms(this.customs, this.customs.map((c) => c.id)); }

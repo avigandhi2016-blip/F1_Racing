@@ -26,12 +26,16 @@ import { join } from 'node:path';
 
 const PAGES = {
   championshipFlow: 'tools/championshipFlow.html',
+  controlsFlow: 'tools/controlsFlow.html',
   mobileFlow: 'tools/mobileFlow.html',
   prizeFlow: 'tools/prizeFlow.html',
   multiFlow: 'tools/multiFlow.html',
   playthrough: 'tools/playthrough.html',
   browserTest: 'tools/browserTest.html',
   persistence: 'tools/persistence.html',
+  weekendFlow: 'tools/weekendFlow.html',
+  cardFlow: 'tools/cardFlow.html',
+  qualifyingFlow: 'tools/qualifyingFlow.html',
 };
 
 const args = process.argv.slice(2);

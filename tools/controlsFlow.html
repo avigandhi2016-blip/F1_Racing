@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apex Grand Prix - pause and home check</title>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    #report { position: fixed; inset: 0; z-index: 999; overflow: auto; padding: 20px;
+              background: #05070a; color: #eef2f6; font: 14px Consolas, monospace;
+              white-space: pre-wrap; line-height: 1.6; }
+    #report.away { display: none; }
+    .pass { color: #7cf07c; } .fail { color: #ff6b6b; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <canvas id="hud"></canvas>
+  <div id="ui"></div>
+  <div id="report">running…</div>
+  <script type="module" src="./controlsFlow.js"></script>
+</body>
+</html>

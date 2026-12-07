@@ -6,6 +6,7 @@
  * screen and both halves of a split screen, and it stays up during replays.
  */
 import { VIEW_LABELS } from '../render/cameras.js';
+import { STAGES, stageAt, TEMP_MIN, TEMP_MAX } from '../race/temperature.js';
 import { teamName } from '../data/teams.js';
 
 const FONT = '"Segoe UI", Roboto, system-ui, sans-serif';
@@ -112,6 +113,7 @@ export class Hud {
     ctx.textBaseline = 'middle';
 
     this.drawSpeedo(ctx, rect, s, car);
+    this.drawTemperature(ctx, rect, s, car);
     this.drawLapAndPosition(ctx, rect, s, car, race);
     this.drawLeaderboard(ctx, rect, s, car, race);
     // On a phone the HUD is squeezed into the strip above the controls, and there is
@@ -122,6 +124,7 @@ export class Hud {
     this.drawTopSpeed(ctx, rect, s);
     this.drawPit(ctx, rect, s, car, race);
     this.drawMessages(ctx, rect, s);
+    if (race.session && !state.isReplay) this.drawSessionClock(ctx, rect, s, race);
     this.drawCornerLabels(ctx, rect, s, state);
 
     ctx.restore();
@@ -220,8 +223,33 @@ export class Hud {
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.fillText(`/ ${race.cars.length}`, x + posW + s(8), posRowY + s(14));
 
+    // Time penalties still to be served at the flag, and any track-limits warnings,
+    // beside the POSITION label so they are never out of sight.
+    const pen = car.penalty;
+    if (pen && (pen.seconds > 0 || pen.strikes > 0)) {
+      const labelW = ctx.measureText('POSITION').width;
+      ctx.font = `700 ${s(15)}px ${FONT}`;
+      let px = x + Math.max(labelW, s(90)) + s(14);
+      if (pen.seconds > 0) {
+        const text = `+${pen.seconds}s PEN`;
+        const w = ctx.measureText(text).width + s(12);
+        ctx.fillStyle = 'rgba(220,40,40,0.88)';
+        ctx.fillRect(px, posLabelY - s(15), w, s(20));
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(text, px + s(6), posLabelY);
+        px += w + s(8);
+      }
+      if (pen.strikes > 0 && pen.settings.trackLimits) {
+        ctx.fillStyle = '#ffcf4a';
+        ctx.fillText(`TRACK LIMITS ${pen.strikes}/2`, px, posLabelY);
+      }
+    }
+
     // Lap counter on its own row.
-    const shownLap = Math.min(race.laps, car.started ? car.lapsCompleted + 1 : 1);
+    // A session has no lap count to race to - just the clock - so the total is left off.
+    const shownLap = race.session
+      ? Math.max(1, car.lapsCompleted + (car.started ? 1 : 0))
+      : Math.min(race.laps, car.started ? car.lapsCompleted + 1 : 1);
     ctx.font = `600 ${s(15)}px ${FONT}`;
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.fillText('LAP', x, lapRowY);
@@ -232,13 +260,23 @@ export class Hud {
     const lapNumW = ctx.measureText(`${shownLap}`).width;
     ctx.font = `700 ${s(17)}px ${FONT}`;
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
-    ctx.fillText(`/ ${race.laps}`, x + lapLabelW + lapNumW + s(16), lapRowY + s(5));
+    if (!race.session) {
+      ctx.fillText(`/ ${race.laps}`, x + lapLabelW + lapNumW + s(16), lapRowY + s(5));
+    }
 
     // Running lap time, and the best so far.
     const t = race.phase === 'countdown' ? 0 : race.time - car.lapStart;
     ctx.font = `600 ${s(23)}px ${FONT}`;
-    ctx.fillStyle = '#ffffff';
+    // In practice and qualifying a lap that went off the track will not count: the
+    // timer goes red and says so, so nobody pushes on for a time that is already gone.
+    const invalid = race.session && car.lapInvalid && car.started;
+    ctx.fillStyle = invalid ? '#ff5a4f' : '#ffffff';
     ctx.fillText(formatTime(car.started ? t : 0), x, lapTimeY);
+    if (invalid) {
+      const tw = ctx.measureText(formatTime(t)).width;
+      ctx.font = `800 ${s(14)}px ${FONT}`;
+      ctx.fillText('INVALID', x + tw + s(10), lapTimeY - s(2));
+    }
     if (car.bestLap) {
       ctx.font = `600 ${s(15)}px ${FONT}`;
       ctx.fillStyle = '#8ef08e';
@@ -246,37 +284,147 @@ export class Hud {
     }
   }
 
+  /* --------------------------- temperature -------------------------- */
+
+  /**
+   * Engine temperature, just above the speedometer: the reading in °C, the stage, and
+   * a bar that fills as the car gets hotter, coloured by stage - green, yellow,
+   * orange, red, and flashing red when critical. Small, and off to the side, so it
+   * never sits over the road ahead.
+   */
+  drawTemperature(ctx, rect, s, car) {
+    const t = car.temperature;
+    if (!t) return;
+    const w = s(232), h = s(48);
+    const x = rect.w - s(150) - w / 2;
+    const y = rect.h - s(120) - s(100) - s(26) - h;
+    const stage = stageAt(t.temp);
+    const critical = stage.id === 'critical';
+    const flashOn = !critical || Math.floor(Date.now() / 250) % 2 === 0;
+
+    ctx.fillStyle = critical && flashOn ? 'rgba(120,0,0,0.70)' : 'rgba(8,10,14,0.55)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, s(8));
+    ctx.fill();
+
+    ctx.textAlign = 'left';
+    ctx.font = `700 ${s(12)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.fillText('ENGINE TEMP', x + s(10), y + s(13));
+    ctx.textAlign = 'right';
+    ctx.fillStyle = flashOn ? stage.color : 'rgba(255,255,255,0.35)';
+    ctx.font = `800 ${s(12)}px ${FONT}`;
+    ctx.fillText(stage.name.toUpperCase(), x + w - s(70), y + s(13));
+    ctx.font = `800 ${s(17)}px ${FONT}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`${Math.round(t.temp)}°C`, x + w - s(10), y + s(14));
+
+    // The bar, with faint marks where each stage begins.
+    const bx = x + s(10), by = y + s(27), bw = w - s(20), bh = s(12);
+    const at = (temp) => bx + bw * Math.max(0, Math.min(1, (temp - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)));
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = flashOn ? stage.color : 'rgba(255,40,40,0.35)';
+    ctx.fillRect(bx, by, at(t.temp) - bx, bh);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    for (const st of STAGES) {
+      if (!Number.isFinite(st.from)) continue;
+      ctx.fillRect(at(st.from) - s(1), by, s(2), bh);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  /* -------------------------- session clock ------------------------- */
+
+  /**
+   * Practice and qualifying: the session name and the time left, top centre. Once the
+   * clock reaches zero it shows the chequered flag - the lap under way still counts.
+   */
+  drawSessionClock(ctx, rect, s, race) {
+    const w = s(250), h = s(66);
+    const x = (rect.w - w) / 2, y = s(22);
+    ctx.fillStyle = 'rgba(8,10,14,0.62)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, s(10));
+    ctx.fill();
+    ctx.fillStyle = race.session.kind === 'qualifying' ? '#d08bff' : '#ffd34d';
+    ctx.fillRect(x, y, w, s(4));
+
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${s(13)}px ${FONT}`;
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText(race.session.name.toUpperCase(), x + w / 2, y + s(19));
+
+    const left = Math.max(0, race.sessionTimeLeft);
+    let text;
+    if (race.flagOut) text = '🏁 FINAL LAP';
+    else {
+      const m = Math.floor(left / 60);
+      const sec = Math.floor(left % 60);
+      text = `${m}:${String(sec).padStart(2, '0')}`;
+    }
+    ctx.font = `800 ${s(29)}px ${FONT}`;
+    ctx.fillStyle = !race.flagOut && left < 30 ? '#ff7a6a' : '#ffffff';
+    ctx.fillText(text, x + w / 2, y + s(45));
+    ctx.textAlign = 'left';
+  }
+
   /* -------------------------- leaderboard --------------------------- */
 
   drawLeaderboard(ctx, rect, s, car, race) {
-    const rows = [];
     const order = race.order;
     const myIndex = order.indexOf(car);
-    // Show the top few, plus the player's own neighbourhood if they are further back.
-    //
-    // On a phone the HUD only has the strip above the controls, and six rows run
-    // straight into the lap and position readout below them. There, the cars either
-    // side of you are what matter - the leader is on the results screen afterwards.
-    // Below this there is no room for it at all - a phone in landscape with the
-    // controls taking the bottom strip. Position and lap are in the readout underneath
-    // anyway, and the full order is on the results screen.
+
+    /* No room for it at all - a phone in landscape with the controls taking the bottom
+     * strip. Position and lap are in the readout underneath anyway, and the full order
+     * is on the results screen. */
     if (rect.h < 220) {
       this.leaderboardBottom = s(24);
       return;
     }
 
-    const short = rect.h < 300;
-    const show = new Set(short ? [] : [0, 1, 2]);
-    for (let d = -1; d <= 1; d++) {
-      const i = myIndex + d;
-      if (i >= 0 && i < order.length) show.add(i);
-    }
-    const indices = [...show].sort((a, b) => a - b);
-
     const x = s(24);
-    let y = s(30);
-    const rowH = s(30);
+    const top = s(30);
     const w = s(268);
+    const floor = rect.h - s(230);
+    /* Rows close up - down to about two thirds of their full height - before anybody
+     * is left off, so a split-screen pane still has room for the whole 22-car field. */
+    const rowH = Math.max(s(20), Math.min(s(30), (floor - top) / Math.max(1, order.length)));
+    const rowFont = Math.min(s(15), rowH * 0.6);
+    const gapFont = Math.min(s(14), rowH * 0.56);
+
+    /* THE WHOLE FIELD, whenever the whole field fits.
+     *
+     * Every place from first to last, so you can see the entire race at a glance
+     * rather than guessing who is where. How many rows will actually go on the screen
+     * is worked out rather than assumed, because this same code draws a full screen, a
+     * half of a split screen, a quarter of a four-player one and the strip above a
+     * phone's controls - and a list that runs off the bottom of a quarter-screen pane
+     * is worse than a shorter one that fits.
+     *
+     * The floor leaves the bottom-left corner alone: the lap counter, the position and
+     * the lap times are stacked up from there, and the leaderboard must not run into
+     * them. */
+    const fits = Math.max(1, Math.floor((floor - top) / rowH));
+
+    let indices;
+    if (fits >= order.length) {
+      indices = order.map((_, i) => i);
+    } else {
+      /* Not enough room for everybody, so show the part of the order that matters:
+       * the cars either side of you, and as much of the front of the field as is
+       * left over. Whoever you are racing at this moment is worth more than the
+       * leader when there is only room for one of them. */
+      const show = new Set();
+      for (let d = -1; d <= 1; d++) {
+        const i = myIndex + d;
+        if (i >= 0 && i < order.length) show.add(i);
+      }
+      for (let i = 0; i < order.length && show.size < fits; i++) show.add(i);
+      indices = [...show].sort((a, b) => a - b).slice(0, fits);
+    }
+
+    let y = top;
 
     ctx.font = `600 ${s(15)}px ${FONT}`;
     ctx.textAlign = 'left';
@@ -302,13 +450,16 @@ export class Hud {
       ctx.fillRect(x, y, s(5), rowH - s(3));
 
       ctx.fillStyle = isMe ? '#ffffff' : 'rgba(255,255,255,0.85)';
-      ctx.font = `700 ${s(15)}px ${FONT}`;
+      ctx.font = `700 ${rowFont}px ${FONT}`;
       ctx.fillText(String(i + 1).padStart(2), x + s(14), y + rowH * 0.45);
       ctx.fillText(entry.driver.code, x + s(44), y + rowH * 0.45);
 
-      // Gap to the leader, or interval to the car ahead for the player.
+      // Gap to the leader, or interval to the car ahead for the player. In practice
+      // and qualifying the order is the timing screen, so each row shows its best lap.
       let gapText = '';
-      if (i > 0) {
+      if (race.session) {
+        gapText = entry.bestLap != null ? formatTime(entry.bestLap) : 'NO TIME';
+      } else if (i > 0) {
         const target = order[0];
         // Measured in metres, not by comparing lap counters. The moment the leader
         // crosses the line their counter jumps, and a car half a second behind would
@@ -320,7 +471,7 @@ export class Hud {
       } else {
         gapText = 'LEADER';
       }
-      ctx.font = `600 ${s(14)}px ${FONT}`;
+      ctx.font = `600 ${gapFont}px ${FONT}`;
       ctx.fillStyle = 'rgba(255,255,255,0.7)';
       ctx.textAlign = 'right';
       ctx.fillText(gapText, x + w - s(10), y + rowH * 0.45);
@@ -460,7 +611,10 @@ export class Hud {
    * plus how worn the tyres are once a stop is part of the race.
    */
   drawPit(ctx, rect, s, car, race) {
-    if (race.pitLap === null || race.pitLap === undefined) return;
+    if (!race.hasPitStops) return;
+    // This car's own next stop. Every car is on its own strategy now, so there is no
+    // single lap the whole field comes in on to put on the screen.
+    const due = race.nextPitLap ? race.nextPitLap(car) : null;
     const cx = rect.w * 0.5;
     ctx.textAlign = 'center';
 
@@ -479,20 +633,44 @@ export class Hud {
       return;
     }
 
+    // Slowing on the circuit for the pit entry, which has not been reached yet.
+    if (car.pitState === 'approach') {
+      ctx.font = `700 ${s(22)}px ${FONT}`;
+      ctx.fillStyle = '#ff9d4d';
+      ctx.fillText('PIT ENTRY AHEAD', cx, rect.h * 0.30);
+      ctx.font = `600 ${s(15)}px ${FONT}`;
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.fillText('SLOWING FOR THE PIT LIMIT', cx, rect.h * 0.30 + s(22));
+      return;
+    }
+
     if (car.pitState) {
       ctx.font = `700 ${s(22)}px ${FONT}`;
       ctx.fillStyle = '#ffd34d';
       ctx.fillText('PIT LANE', cx, rect.h * 0.30);
+      // The one thing worth saying here: the wheel is yours, the throttle is not.
+      // Without it a player holds the accelerator down wondering why nothing happens.
+      ctx.font = `600 ${s(15)}px ${FONT}`;
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.fillText('SPEED LIMITER ON · STEER TO PICK YOUR LINE', cx, rect.h * 0.30 + s(22));
       return;
     }
 
-    // Coming up: warn on the lap before, and again on the lap itself.
+    /* Coming up: warn on the lap before, and again on the lap itself. Also says how
+     * many stops are still owed, because with each team on its own strategy "one more
+     * stop" and "two more" are very different races from here. */
     const lapNow = car.started ? car.lapsCompleted + 1 : 1;
-    if (!car.hasPitted && lapNow >= race.pitLap - 1 && lapNow <= race.pitLap) {
+    if (due !== null && lapNow >= due - 1 && lapNow <= due) {
+      const left = race.remainingPitLaps ? race.remainingPitLaps(car).length : 1;
       ctx.font = `700 ${s(20)}px ${FONT}`;
-      ctx.fillStyle = lapNow === race.pitLap ? '#ff9d4d' : 'rgba(255,211,77,0.85)';
-      ctx.fillText(lapNow === race.pitLap ? 'PITTING THIS LAP' : `PIT ON LAP ${race.pitLap}`,
+      ctx.fillStyle = lapNow === due ? '#ff9d4d' : 'rgba(255,211,77,0.85)';
+      ctx.fillText(lapNow === due ? 'PITTING THIS LAP' : `PIT ON LAP ${due}`,
         cx, rect.h * 0.30);
+      if (left > 1) {
+        ctx.font = `600 ${s(14)}px ${FONT}`;
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.fillText(`${left} stops still to come`, cx, rect.h * 0.30 + s(20));
+      }
     }
 
     // Tyre condition, next to the lap counter.
@@ -530,7 +708,13 @@ export class Hud {
     // still out of the driving view, still off to one side.
     const tight = rect.h < 220;
     const x = tight ? rect.w * 0.24 : s(24);
-    let y = tight ? s(16) : (this.leaderboardBottom ?? s(210)) + s(14);
+    /* Below the leaderboard, but never so far down that it runs into the speedometer
+     * and the lap readout - with the whole field listed the board can be long, and a
+     * message that lands underneath it all would be unreadable. */
+    let y = tight ? s(16) : Math.min(
+      (this.leaderboardBottom ?? s(210)) + s(14),
+      Math.max(s(30), rect.h - s(200))
+    );
     const rowH = s(24);
     const pad = s(9);
     let shown = 0;

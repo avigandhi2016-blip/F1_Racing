@@ -1,11 +1,14 @@
 /**
  * Turns a Track (pure geometry) into three.js meshes: road surface, kerbs, run-off,
- * barriers, start/finish line, rubbered-in racing line, grass, trees, grandstands.
+ * barriers, start/finish line, rubbered-in racing line, grass, trees, grandstands,
+ * and the floodlights for an evening or night race.
  *
  * Everything is generated in code - no downloaded models or textures - and packed
  * into a handful of meshes so a lap costs only a few draw calls (spec section 13).
  */
 import * as THREE from '../../vendor/three.module.js';
+import { mergeParts } from '../render/carModel.js';
+import { TEAMS } from '../data/teams.js';
 
 /* ---------------------------- textures ---------------------------- */
 
@@ -173,55 +176,91 @@ function buildPitLane(track, group) {
   lane.receiveShadow = true;
   group.add(lane);
 
-  // A white line down the middle of the lane, and the boxes themselves.
-  // Collapses to zero width outside the pit stretch, so it does not run a stray
-  // white line all the way around the circuit.
-  const lineGeo = ribbon(
-    track,
-    (s) => -pit.innerEdge - (covers(s) ? 0.2 : 0),
-    (s) => -pit.innerEdge - (covers(s) ? 0.5 : 0),
-    -0.02,
-    1
-  );
-  const pitLine = new THREE.Mesh(lineGeo, new THREE.MeshBasicMaterial({ color: 0xe8ecef }));
-  pitLine.name = 'pit-line';
-  group.add(pitLine);
+  /* Two white lines: one hard against the pit wall, and one marking where the fast
+   * lane ends and the boxes begin. Both collapse to zero width outside the pit
+   * stretch, so neither runs a stray white line all the way around the circuit. */
+  const paintLine = (edge, name) => {
+    const geo = ribbon(
+      track,
+      (s) => -edge - (covers(s) ? 0.2 : 0),
+      (s) => -edge - (covers(s) ? 0.5 : 0),
+      -0.02,
+      1
+    );
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xe8ecef }));
+    mesh.name = name;
+    group.add(mesh);
+  };
+  paintLine(pit.innerEdge, 'pit-line');
+  paintLine(pit.fastEdge, 'pit-fast-lane-line');
+
+  /* The pit wall, low enough to see over from the fast lane. It stops short of both
+   * ends of the lane, which is how cars get in and out - see Track.pitWallCovers. */
+  const wallPos = [], wallIdx = [], wallCol = [];
+  let w = 0;
+  for (let i = 0; i < n; i++) {
+    const s = samples[i], s2 = samples[(i + 1) % n];
+    if (!track.pitWallCovers(s.s) || !track.pitWallCovers(s2.s)) continue;
+    const off = -pit.innerEdge;
+    for (const smp of [s, s2]) {
+      const bx = smp.x + smp.nx * off, bz = smp.z + smp.nz * off;
+      wallPos.push(bx, smp.y, bz, bx, smp.y + 1.05, bz);
+      wallCol.push(0.30, 0.32, 0.36, 0.80, 0.82, 0.85);
+    }
+    wallIdx.push(w, w + 1, w + 2, w + 1, w + 3, w + 2);
+    w += 4;
+  }
+  if (wallIdx.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
+    geo.setIndex(wallIdx);
+    geo.computeVertexNormals();
+    const wall = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.85, side: THREE.DoubleSide,
+    }));
+    wall.name = 'pit-wall';
+    wall.castShadow = true;
+    group.add(wall);
+  }
 
   // Garage wall behind the pits.
-  const wallPos = [], wallIdx = [], wallCol = [];
-  let v = 0;
+  const garagePos = [], garageIdx = [], garageCol = [];
+  let g = 0;
   for (let i = 0; i < n; i++) {
     const s = samples[i], s2 = samples[(i + 1) % n];
     if (!covers(s) || !covers(s2)) continue;
     const off = -(pit.outerEdge + 1.0);
     for (const smp of [s, s2]) {
       const bx = smp.x + smp.nx * off, bz = smp.z + smp.nz * off;
-      wallPos.push(bx, smp.y, bz, bx, smp.y + 3.4, bz);
+      garagePos.push(bx, smp.y, bz, bx, smp.y + 3.4, bz);
       const light = Math.floor(smp.s / 12) % 2 === 0;
       const c = light ? [0.72, 0.74, 0.77] : [0.55, 0.57, 0.60];
-      wallCol.push(c[0] * 0.6, c[1] * 0.6, c[2] * 0.6, c[0], c[1], c[2]);
+      garageCol.push(c[0] * 0.6, c[1] * 0.6, c[2] * 0.6, c[0], c[1], c[2]);
     }
-    wallIdx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
-    v += 4;
+    garageIdx.push(g, g + 1, g + 2, g + 1, g + 3, g + 2);
+    g += 4;
   }
-  if (wallIdx.length) {
-    const wallGeo = new THREE.BufferGeometry();
-    wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-    wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
-    wallGeo.setIndex(wallIdx);
-    wallGeo.computeVertexNormals();
-    const wall = new THREE.Mesh(wallGeo, new THREE.MeshStandardMaterial({
+  if (garageIdx.length) {
+    const garageGeo = new THREE.BufferGeometry();
+    garageGeo.setAttribute('position', new THREE.Float32BufferAttribute(garagePos, 3));
+    garageGeo.setAttribute('color', new THREE.Float32BufferAttribute(garageCol, 3));
+    garageGeo.setIndex(garageIdx);
+    garageGeo.computeVertexNormals();
+    const garages = new THREE.Mesh(garageGeo, new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 0.8, side: THREE.DoubleSide,
     }));
-    wall.name = 'pit-garages';
-    group.add(wall);
+    garages.name = 'pit-garages';
+    group.add(garages);
   }
 
-  // One marked box per car, spread along the lane.
-  for (let i = 0; i < 14; i++) {
-    const spot = track.pitPointAt(track.pitBoxFor(i));
+  // One marked box per car, out in the working lane in front of the garages.
+  const boxes = pit.boxCount ?? 24;
+  const boxLength = Math.max(4, Math.min(7, pit.boxSpacing - 0.6));
+  for (let i = 0; i < boxes; i++) {
+    const spot = track.pitBoxPointAt(track.pitBoxFor(i));
     const marker = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.0, 7),
+      new THREE.PlaneGeometry(4.0, boxLength),
       new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0.45 })
     );
     marker.rotation.x = -Math.PI / 2;
@@ -232,12 +271,12 @@ function buildPitLane(track, group) {
   }
 
   /* --- the crew, waiting at every box ---
-   * Instanced: 14 boxes with a crew each is 70 people, which would be far too many
+   * Instanced: 24 boxes with a crew each is 120 people, which would be far too many
    * separate objects to draw. As instances it costs two draw calls in total. */
   const spots = [
     [-1.9, 1.6], [1.9, 1.6], [-1.9, -1.6], [1.9, -1.6], [0, 3.4],
   ];
-  const count = 14 * spots.length;
+  const count = boxes * spots.length;
   const torsos = new THREE.InstancedMesh(
     new THREE.CapsuleGeometry(0.22, 0.75, 4, 8),
     new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.9 }),
@@ -257,8 +296,8 @@ function buildPitLane(track, group) {
   const one = new THREE.Vector3(1, 1, 1);
   const axis = new THREE.Vector3(0, 1, 0);
   let k = 0;
-  for (let b = 0; b < 14; b++) {
-    const spot = track.pitPointAt(track.pitBoxFor(b));
+  for (let b = 0; b < boxes; b++) {
+    const spot = track.pitBoxPointAt(track.pitBoxFor(b));
     const smp = spot.sample;
     const heading = Math.atan2(smp.dx, smp.dz);
     for (const [across, along] of spots) {
@@ -412,7 +451,9 @@ const KERB_CURVATURE = 0.0055; // above this the corner gets a kerb
 const KERB_WIDTH = 1.6;
 const RUNOFF_WIDTH = 9;
 
-export function buildTrackMeshes(track, scene) {
+export function buildTrackMeshes(track, scene, options = {}) {
+  // 'day' | 'evening' | 'night': see data/eventTimes.js.
+  const timeOfDay = options.timeOfDay || 'day';
   const group = new THREE.Group();
   const def = track.def;
   const scenery = def.scenery || {};
@@ -553,7 +594,7 @@ export function buildTrackMeshes(track, scene) {
     group.add(stripe);
 
     // Grid box outlines so the standing start looks like a grid.
-    const slots = track.startingGrid(14);
+    const slots = track.startingGrid(TEAMS.length * 2);
     for (const slot of slots) {
       const g = new THREE.PlaneGeometry(2.4, 5.0);
       const m = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.20, depthWrite: false });
@@ -607,73 +648,378 @@ export function buildTrackMeshes(track, scene) {
     group.add(ground);
   }
 
-  /* --- trees, dotted outside the barriers --- */
+  /* --- grandstands around the pits --- */
+  const keepOut = buildGrandstands(track, group, timeOfDay);
+  // The pit buildings and the lane itself are no place for a tree either.
+  if (track.pit) {
+    const pit = track.pit;
+    keepOut.push((x, z) => {
+      const loc = track.locate(x, z);
+      return track.pitStretchCovers(loc.s) && loc.lateral < 0
+        && -loc.lateral < pit.outerEdge + 12;
+    });
+  }
+
+  /* --- trees, dotted outside the barriers ---
+   *
+   * Placed by picking a point on the lap and stepping out sideways from it. On a
+   * circuit that doubles back on itself, stepping out from one leg can land squarely
+   * on another - which is how trees used to end up growing in the middle of the road.
+   * So every spot is checked against the WHOLE circuit, not just the leg it was
+   * measured from, and against the grandstands and pit buildings, before a tree goes
+   * there. A spot that fails is simply tried again somewhere else. */
   if (scenery.trees !== false) {
     const count = 340;
-    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.4, 2.2, 5);
-    const crownGeo = new THREE.ConeGeometry(2.3, 6.5, 7);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3524, roughness: 1 });
-    const crownMat = new THREE.MeshStandardMaterial({ color: scenery.hills || '#33562b', roughness: 1 });
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, count);
-    trunks.name = 'tree'; crowns.name = 'tree';
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const scl = new THREE.Vector3();
-    for (let i = 0; i < count; i++) {
+    const heightAt = terrainHeightField(track);
+    const spots = [];
+    for (let attempt = 0; attempt < count * 6 && spots.length < count; attempt++) {
       const s = samples[Math.floor(Math.random() * n)];
       const side = Math.random() > 0.5 ? 1 : -1;
       const off = side * (s.width * 0.5 + barrierOffset + 8 + Math.random() * 70);
       const along = (Math.random() - 0.5) * 30;
       const x = s.x + s.nx * off + s.dx * along;
       const z = s.z + s.nz * off + s.dz * along;
+      if (!clearOfCircuit(track, x, z, 7)) continue;
+      if (keepOut.some((k) => k(x, z))) continue;
+      spots.push({ x, z });
+    }
+    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.4, 2.2, 5);
+    const crownGeo = new THREE.ConeGeometry(2.3, 6.5, 7);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3524, roughness: 1 });
+    const crownMat = new THREE.MeshStandardMaterial({ color: scenery.hills || '#33562b', roughness: 1 });
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, spots.length));
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, Math.max(1, spots.length));
+    trunks.count = crowns.count = spots.length;
+    trunks.name = 'tree'; crowns.name = 'tree';
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    spots.forEach(({ x, z }, i) => {
+      // Stood on the ground where it grows, not at the height of the road it was
+      // measured from.
+      const ground = heightAt(x, z);
       const sc = 0.7 + Math.random() * 0.9;
       scl.set(sc, sc * (0.8 + Math.random() * 0.6), sc);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 7);
-      m.compose(new THREE.Vector3(x, s.y + 1.1 * scl.y, z), q, scl);
+      m.compose(new THREE.Vector3(x, ground + 1.1 * scl.y, z), q, scl);
       trunks.setMatrixAt(i, m);
-      m.compose(new THREE.Vector3(x, s.y + (2.2 + 3.25) * scl.y, z), q, scl);
+      m.compose(new THREE.Vector3(x, ground + (2.2 + 3.25) * scl.y, z), q, scl);
       crowns.setMatrixAt(i, m);
-    }
+    });
     group.add(trunks, crowns);
   }
 
-  /* --- grandstands along the main straight --- */
-  {
-    const smp = track.sampleAtS(track.startLineS);
-    const standMat = new THREE.MeshStandardMaterial({ color: 0x7d8288, roughness: 0.8 });
-    const crowdMat = new THREE.MeshStandardMaterial({ color: 0x2a3340, roughness: 1 });
-    for (let k = 0; k < 4; k++) {
-      const s = track.sampleAtS(track.startLineS + 40 - k * 60);
-      const side = -1;
-      const off = side * (s.width * 0.5 + barrierOffset + 9);
-      // Rotating by the track heading maps local X across the track and local Z
-      // along it, so the 50 m span must be the Z dimension. Built the other way
-      // round, a grandstand becomes a 50 m wall reaching out across the road.
-      const base = new THREE.Mesh(new THREE.BoxGeometry(16, 8, 50), standMat);
-      base.name = 'grandstand';
-      base.position.set(s.x + s.nx * off, s.y + 4, s.z + s.nz * off);
-      base.rotation.y = Math.atan2(s.dx, s.dz);
-      group.add(base);
-      const crowd = new THREE.Mesh(new THREE.BoxGeometry(14, 1.2, 48), crowdMat);
-      crowd.name = 'crowd';
-      crowd.position.set(s.x + s.nx * off, s.y + 8.4, s.z + s.nz * off);
-      crowd.rotation.y = base.rotation.y;
-      group.add(crowd);
-    }
-  }
+  /* --- floodlights, for the evening and the night --- */
+  if (timeOfDay !== 'day') buildFloodlights(track, group, timeOfDay, keepOut);
 
   scene.add(group);
   return group;
 }
 
+/* ---------------------------- placement ---------------------------- */
+
+/**
+ * Is this point at least `margin` metres clear of the barrier, everywhere on the
+ * circuit? Asks the track which piece of road is nearest - whichever leg of the lap
+ * that turns out to be - and measures from that.
+ */
+function clearOfCircuit(track, x, z, margin) {
+  const loc = track.locate(x, z);
+  const barrier = loc.sample.barrier ?? track.def.barrierOffset ?? 12.1;
+  if (Math.abs(loc.lateral) < loc.width * 0.5 + barrier + margin) return false;
+  // locate measures from the nearest SAMPLE, which near the inside of a hairpin can
+  // be the wrong one; a straight-line check against a sparse set of samples covers it.
+  const S = track.samples;
+  const reach = loc.width * 0.5 + barrier + margin;
+  for (let i = 0; i < S.length; i += 4) {
+    const dx = S[i].x - x, dz = S[i].z - z;
+    if (dx * dx + dz * dz < reach * reach) return false;
+  }
+  return true;
+}
+
+/* --------------------------- grandstands --------------------------- */
+
+/** Shirt colours for the crowd: every team's colours, plus plenty of everyday ones. */
+function crowdPalette() {
+  const out = ['#d8d8d8', '#202428', '#c03030', '#2a5ab0', '#e8c020', '#f0f0f0', '#3a7a3a'];
+  for (const t of TEAMS) out.push(t.primary, t.primary, t.secondary);
+  return out.map((c) => new THREE.Color(c));
+}
+
+/**
+ * Covered grandstands around the pits: a long run of them facing the pit straight
+ * from across the circuit, and two raised stands behind the garages, so the crowd
+ * look down on the pit lane the way they do at a real Grand Prix.
+ *
+ * Every stand is set back behind the barrier and checked against the whole circuit
+ * before it is built, so none can sit on the road, the pit lane or the pit exit. The
+ * stands are scenery: nothing drives into them, so they cannot block anything.
+ *
+ * Built into ONE merged mesh for the structures and ONE instanced mesh for the
+ * spectators, so a grandstand full of people costs two draw calls in total.
+ *
+ * @returns predicates (x, z) => true for the ground each stand covers, so trees and
+ *          floodlight towers keep off it
+ */
+function buildGrandstands(track, group, timeOfDay) {
+  const def = track.def;
+  const pit = track.pit;
+  const L = track.length;
+  const parts = [];
+  const people = [];
+  const keepOut = [];
+  const palette = crowdPalette();
+
+  const TIERS = 9;
+  const TIER_DEPTH = 1.9;
+  const TIER_RISE = 0.85;
+  const LENGTH = 40;
+
+  /**
+   * One stand, centred at `s` along the lap on side `side` (+1 = +lateral, the side
+   * away from the pits; -1 = the pit side). `front` is how far from the centreline
+   * its front row starts, `lift` how high the first tier sits off the ground.
+   */
+  const stand = (s, side, front, lift) => {
+    const smp = track.sampleAtS(s);
+    const depth = TIERS * TIER_DEPTH + 1.5;
+
+    // Clear of every bit of road, all the way round its footprint - not only the
+    // straight it faces, but any other leg of the circuit that passes behind it.
+    for (let a = -LENGTH / 2; a <= LENGTH / 2; a += 10) {
+      for (let d = 0; d <= depth; d += depth / 3) {
+        const smpA = track.sampleAtS(s + a);
+        const lat = side * (front + d);
+        const x = smpA.x + smpA.nx * lat, z = smpA.z + smpA.nz * lat;
+        const loc = track.locate(x, z);
+        const barrier = loc.sample.barrier ?? def.barrierOffset ?? 12.1;
+        // Within the barrier of the leg it faces is fine only for that leg, and only
+        // because `front` already starts behind it; anything else rules it out.
+        const facing = Math.abs(track.deltaS(loc.s, s + a)) < 30;
+        const limit = loc.width * 0.5 + barrier + (facing ? 0.5 : 4);
+        if (Math.abs(loc.lateral) < limit) return false;
+        if (pit && track.inPitLane(loc.s, loc.lateral)) return false;
+      }
+    }
+
+    /* Local frame: +X runs away from the track, +Y up, +Z along it. */
+    const out = new THREE.Vector3(smp.nx * side, 0, smp.nz * side);
+    const up = new THREE.Vector3(0, 1, 0);
+    const along = new THREE.Vector3().crossVectors(out, up);
+    const base = new THREE.Matrix4().makeBasis(out, up, along)
+      .setPosition(smp.x + smp.nx * side * front, smp.y, smp.z + smp.nz * side * front);
+    const box = (w, h, d, x, y, z, color) => {
+      const m = new THREE.Matrix4().makeTranslation(x, y, z).premultiply(base);
+      parts.push({ geo: new THREE.BoxGeometry(w, h, d), color, matrix: m });
+    };
+
+    // The understructure the tiers stand on, then the tiers themselves.
+    if (lift > 0) box(depth, lift, LENGTH, depth / 2, lift / 2, 0, '#5d6268');
+    for (let t = 0; t < TIERS; t++) {
+      const top = lift + (t + 1) * TIER_RISE;
+      box(TIER_DEPTH, TIER_RISE, LENGTH, t * TIER_DEPTH + TIER_DEPTH / 2,
+        top - TIER_RISE / 2, 0, t % 2 ? '#8a9096' : '#7c8288');
+      // A row of seats along the front edge of each tier.
+      box(0.5, 0.42, LENGTH - 0.6, t * TIER_DEPTH + 0.55, top + 0.21, 0,
+        side > 0 ? '#2d4f8a' : '#7a2a2a');
+    }
+    const height = lift + TIERS * TIER_RISE;
+    // Back wall and the two ends.
+    box(0.4, height + 4.4, LENGTH, depth, (height + 4.4) / 2, 0, '#6a7076');
+    for (const e of [-1, 1]) {
+      box(depth, height + 1.2, 0.4, depth / 2, (height + 1.2) / 2, e * LENGTH / 2, '#6a7076');
+    }
+    // Front: an advertising hoarding along the bottom, and a catch fence above it.
+    box(0.3, Math.max(1.2, lift + 1.0), LENGTH, -0.4, Math.max(0.6, (lift + 1.0) / 2), 0, '#e8ecef');
+    box(0.08, 2.6, LENGTH, -0.9, Math.max(1.2, lift + 1.0) + 1.3, 0, '#3a3e44');
+    // The roof, cantilevered out over the front rows, on columns at the back.
+    const roofY = height + 4.4;
+    box(depth + 2.5, 0.35, LENGTH + 1.5, depth / 2 - 1.0, roofY, 0, '#dfe3e6');
+    for (let z = -LENGTH / 2; z <= LENGTH / 2 + 0.01; z += LENGTH / 4) {
+      box(0.35, roofY, 0.35, depth - 0.2, roofY / 2, z, '#4a4f55');
+    }
+    // A strip of lights under the front edge of the roof, lit after dark.
+    box(0.3, 0.12, LENGTH, -0.8, roofY - 0.25, 0,
+      timeOfDay === 'day' ? '#9aa0a6' : '#fff6d8');
+
+    // The crowd: most seats taken, every shirt a different colour.
+    for (let t = 0; t < TIERS; t++) {
+      const top = lift + (t + 1) * TIER_RISE;
+      for (let z = -LENGTH / 2 + 0.6; z < LENGTH / 2 - 0.4; z += 0.68) {
+        if (Math.random() < 0.13) continue;
+        const local = new THREE.Vector3(
+          t * TIER_DEPTH + 0.95 + (Math.random() - 0.5) * 0.2, top + 0.5,
+          z + (Math.random() - 0.5) * 0.15);
+        people.push({
+          pos: local.applyMatrix4(base),
+          color: palette[Math.floor(Math.random() * palette.length)],
+          stand: Math.random() < 0.3,        // some on their feet
+          yaw: Math.atan2(-out.x, -out.z),   // facing the track
+        });
+      }
+    }
+
+    // Keep trees and towers off the ground it stands on.
+    const cx = smp.x + smp.nx * side * (front + depth / 2);
+    const cz = smp.z + smp.nz * side * (front + depth / 2);
+    const r = Math.hypot(LENGTH / 2, depth / 2) + 6;
+    keepOut.push((x, z) => (x - cx) * (x - cx) + (z - cz) * (z - cz) < r * r);
+    return true;
+  };
+
+  /* Across from the pits: a run of stands down the whole pit straight. The barrier
+   * is drawn pushed out along the pit stretch on both sides, so each stand starts
+   * behind the furthest the barrier reaches over its own length. */
+  const barrierNear = (s) => {
+    let most = def.barrierOffset ?? 12.1;
+    for (let a = -LENGTH / 2 - 5; a <= LENGTH / 2 + 5; a += 5) {
+      most = Math.max(most, track.sampleAtS(s + a).barrier ?? most);
+    }
+    return most;
+  };
+  const fromS = pit ? pit.entryS : 0;
+  const run = pit ? track.deltaS(pit.entryS, pit.exitS) : 200;
+  const count = Math.max(2, Math.min(6, Math.floor(run / (LENGTH + 6))));
+  for (let k = 0; k < count; k++) {
+    const s = track.wrapS(fromS + run * ((k + 0.5) / count));
+    stand(s, 1, track.sampleAtS(s).width * 0.5 + barrierNear(s) + 4, 0);
+  }
+
+  /* Behind the garages: raised, so the crowd can see over them into the pit lane. */
+  if (pit) {
+    for (const f of [0.3, 0.7]) {
+      const s = track.wrapS(pit.entryS + run * f);
+      const smp = track.sampleAtS(s);
+      const back = Math.max(pit.outerEdge + 3.5, smp.width * 0.5 + barrierNear(s) + 2.5);
+      stand(s, -1, back, 4.2);
+    }
+  }
+
+  if (parts.length) {
+    const mesh = new THREE.Mesh(mergeParts(parts), new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.85,
+    }));
+    mesh.name = 'grandstand';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+
+  if (people.length) {
+    const bodyGeo = new THREE.BoxGeometry(0.42, 0.62, 0.3);
+    const headGeo = new THREE.SphereGeometry(0.13, 6, 5);
+    const bodies = new THREE.InstancedMesh(bodyGeo,
+      new THREE.MeshStandardMaterial({ roughness: 0.9 }), people.length);
+    const heads = new THREE.InstancedMesh(headGeo,
+      new THREE.MeshStandardMaterial({ color: 0xc89a7a, roughness: 0.8 }), people.length);
+    bodies.name = 'crowd'; heads.name = 'crowd';
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const one = new THREE.Vector3(1, 1, 1);
+    const yAxis = new THREE.Vector3(0, 1, 0);
+    const p = new THREE.Vector3();
+    people.forEach((person, i) => {
+      q.setFromAxisAngle(yAxis, person.yaw);
+      const rise = person.stand ? 0.35 : 0;
+      p.copy(person.pos); p.y += rise;
+      m.compose(p, q, one);
+      bodies.setMatrixAt(i, m);
+      bodies.setColorAt(i, person.color);
+      p.y += 0.46;
+      m.compose(p, q, one);
+      heads.setMatrixAt(i, m);
+    });
+    bodies.instanceColor.needsUpdate = true;
+    group.add(bodies, heads);
+  }
+
+  return keepOut;
+}
+
+/* --------------------------- floodlights --------------------------- */
+
+/**
+ * Light towers all the way round the circuit, lit for an evening or a night race.
+ *
+ * Real lights are expensive - every one is paid for by every pixel of every surface -
+ * so the towers carry glowing lamp heads, and the light they throw is drawn as soft
+ * pools on the road beneath them. The actual illumination of the circuit comes from
+ * the floodlight key light in buildEnvironment, which is what lights the cars too.
+ */
+function buildFloodlights(track, group, timeOfDay, keepOut) {
+  const spacing = 70;
+  const towers = [];
+  let side = 1;
+  for (let s = 0; s < track.length; s += spacing) {
+    const smp = track.sampleAtS(s);
+    side = -side;
+    const barrier = smp.barrier ?? track.def.barrierOffset ?? 12.1;
+    const off = smp.width * 0.5 + barrier + 3;
+    const x = smp.x + smp.nx * side * off, z = smp.z + smp.nz * side * off;
+    if (!clearOfCircuit(track, x, z, 1.5)) continue;
+    if (keepOut.some((k) => k(x, z))) continue;
+    if (track.pit && track.inPitLane(s, side * off)) continue;
+    towers.push({ x, z, y: smp.y, smp, side, off });
+  }
+  if (!towers.length) return;
+
+  const HEIGHT = 17;
+  const poles = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.22, 0.32, HEIGHT, 6),
+    new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.7 }),
+    towers.length);
+  const lampColor = timeOfDay === 'night' ? 0xfff8e8 : 0xffe2b0;
+  const heads = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(3.2, 1.1, 0.5),
+    new THREE.MeshBasicMaterial({ color: lampColor }),
+    towers.length);
+  const pools = new THREE.InstancedMesh(
+    new THREE.CircleGeometry(1, 24),
+    new THREE.MeshBasicMaterial({
+      color: timeOfDay === 'night' ? 0xfff4dc : 0xffd9a0,
+      transparent: true,
+      opacity: timeOfDay === 'night' ? 0.16 : 0.06,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    }),
+    towers.length);
+  poles.name = heads.name = pools.name = 'floodlight';
+
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+  const flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  towers.forEach((t, i) => {
+    const heading = Math.atan2(t.smp.dx, t.smp.dz);
+    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
+    m.compose(new THREE.Vector3(t.x, t.y + HEIGHT / 2 - 1, t.z), q, one);
+    poles.setMatrixAt(i, m);
+    // The lamp head leans out over the road, facing it.
+    const lean = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading)), t.side * 0.5);
+    m.compose(new THREE.Vector3(t.x - t.smp.nx * t.side * 1.2, t.y + HEIGHT - 0.6,
+      t.z - t.smp.nz * t.side * 1.2), lean.multiply(q), one);
+    heads.setMatrixAt(i, m);
+    // The pool of light it throws, on the near half of the road.
+    const lat = t.side * Math.max(0, t.smp.width * 0.25);
+    const r = Math.max(9, t.smp.width * 0.9);
+    m.compose(new THREE.Vector3(t.smp.x + t.smp.nx * lat, t.smp.y + 0.08,
+      t.smp.z + t.smp.nz * lat), flat, new THREE.Vector3(r, r, r));
+    pools.setMatrixAt(i, m);
+  });
+  group.add(poles, heads, pools);
+}
+
 /** A graded sky dome - much less flat than a single background colour. */
-function buildSkyDome(topColor, horizonColor) {
+function buildSkyDome(topColor, horizonColor, glowColor = null) {
   const { c, ctx } = makeCanvas(4, 128);
   const grad = ctx.createLinearGradient(0, 0, 0, 128);
   grad.addColorStop(0.00, topColor);
   grad.addColorStop(0.55, horizonColor);
-  grad.addColorStop(1.00, horizonColor);
+  if (glowColor) grad.addColorStop(0.50, horizonColor);
+  grad.addColorStop(1.00, glowColor || horizonColor);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 4, 128);
   const tex = new THREE.CanvasTexture(c);
@@ -687,19 +1033,106 @@ function buildSkyDome(topColor, horizonColor) {
   return dome;
 }
 
-/** Sky, fog and lighting to match a track's scenery block. */
-export function buildEnvironment(track, scene, renderer) {
+/**
+ * The lighting recipe for each event time. `sunOffset` is where the main light sits
+ * relative to the car it is following (see Game.aimSunAt): high overhead at midday,
+ * low on the horizon at sunset - which is what makes the long shadows - and straight
+ * down from above at night, where it stands in for the floodlights.
+ */
+const LIGHTING = {
+  evening: {
+    sky: '#f2a060', skyTop: '#3c3f7a', glow: '#ff8a3a',
+    fog: '#e8946a', fogNear: 420, fogFar: 1900,
+    hemiSky: 0xffb486, hemiGround: 0x3a2e24, hemi: 0.62,
+    sunColor: 0xffa458, sunIntensity: 2.0,
+    sunOffset: [520, 120, 210],
+    sunDisc: 0xffc070,
+  },
+  night: {
+    sky: '#141a2e', skyTop: '#03050c', glow: null,
+    fog: '#0c1120', fogNear: 260, fogFar: 1500,
+    hemiSky: 0x8a9ab8, hemiGround: 0x2a2e38, hemi: 0.75,
+    sunColor: 0xeef2ff, sunIntensity: 1.65,
+    sunOffset: [60, 420, 40],
+    stars: true,
+  },
+};
+
+/** Sky, fog and lighting to match a track's scenery block and the event time. */
+export function buildEnvironment(track, scene, renderer, timeOfDay = 'day') {
   const scenery = track.def.scenery || {};
-  const sky = new THREE.Color(scenery.sky || '#8fc4e8');
+  const recipe = LIGHTING[timeOfDay];
+
+  if (!recipe) {
+    // Day: the circuit's own sky, exactly as it has always been.
+    const sky = new THREE.Color(scenery.sky || '#8fc4e8');
+    scene.background = sky;
+    scene.fog = new THREE.Fog(sky, 500, 2100);
+    scene.add(buildSkyDome(scenery.skyTop || '#3f7fc4', scenery.sky || '#8fc4e8'));
+    const hemi = new THREE.HemisphereLight(sky.getHex(), 0x4a5a3a, 0.85);
+    scene.add(hemi);
+    const sun = makeSun(0xfff4e0, 2.1, [220, 380, 140]);
+    scene.add(sun, sun.target);
+    return { sun, hemi };
+  }
+
+  const sky = new THREE.Color(recipe.sky);
   scene.background = sky;
-  scene.fog = new THREE.Fog(sky, 500, 2100);
-  scene.add(buildSkyDome(scenery.skyTop || '#3f7fc4', scenery.sky || '#8fc4e8'));
+  scene.fog = new THREE.Fog(new THREE.Color(recipe.fog), recipe.fogNear, recipe.fogFar);
+  scene.add(buildSkyDome(recipe.skyTop, recipe.sky, recipe.glow));
 
-  const hemi = new THREE.HemisphereLight(sky.getHex(), 0x4a5a3a, 0.85);
+  const hemi = new THREE.HemisphereLight(recipe.hemiSky, recipe.hemiGround, recipe.hemi);
   scene.add(hemi);
+  const sun = makeSun(recipe.sunColor, recipe.sunIntensity, recipe.sunOffset);
+  scene.add(sun, sun.target);
 
-  const sun = new THREE.DirectionalLight(0xfff4e0, 2.1);
-  sun.position.set(300, 500, 180);
+  const cx = (track.bounds.minX + track.bounds.maxX) / 2;
+  const cz = (track.bounds.minZ + track.bounds.maxZ) / 2;
+
+  if (recipe.sunDisc) {
+    // The sun itself, sitting low on the horizon in the direction the light comes from.
+    const [ox, oy, oz] = recipe.sunOffset;
+    const dir = new THREE.Vector3(ox, oy, oz).normalize();
+    const disc = new THREE.Mesh(
+      new THREE.CircleGeometry(90, 32),
+      new THREE.MeshBasicMaterial({ color: recipe.sunDisc, fog: false, depthWrite: false })
+    );
+    disc.position.set(cx + dir.x * 2000, dir.y * 2000, cz + dir.z * 2000);
+    disc.lookAt(cx, 0, cz);
+    disc.renderOrder = -1;
+    disc.name = 'sun-disc';
+    scene.add(disc);
+  }
+
+  if (recipe.stars) {
+    const count = 900;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      // Upper hemisphere only, nothing below the horizon.
+      const a = Math.random() * Math.PI * 2;
+      const e = 0.12 + Math.random() * 1.4;
+      pos[i * 3] = cx + Math.cos(a) * Math.cos(e) * 2000;
+      pos[i * 3 + 1] = Math.sin(e) * 2000;
+      pos[i * 3 + 2] = cz + Math.sin(a) * Math.cos(e) * 2000;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const stars = new THREE.Points(geo, new THREE.PointsMaterial({
+      color: 0xffffff, size: 2.2, sizeAttenuation: false, fog: false, depthWrite: false,
+    }));
+    stars.name = 'stars';
+    stars.renderOrder = -1;
+    scene.add(stars);
+  }
+
+  return { sun, hemi };
+}
+
+/** The main shadow-casting light. Its offset from the car it follows is kept on it. */
+function makeSun(color, intensity, offset) {
+  const sun = new THREE.DirectionalLight(color, intensity);
+  sun.position.set(offset[0], offset[1], offset[2]);
+  sun.userData.offset = offset;
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   const span = 140;
@@ -710,8 +1143,5 @@ export function buildEnvironment(track, scene, renderer) {
   sun.shadow.camera.near = 10;
   sun.shadow.camera.far = 1400;
   sun.shadow.bias = -0.0007;
-  scene.add(sun);
-  scene.add(sun.target);
-
-  return { sun, hemi };
+  return sun;
 }

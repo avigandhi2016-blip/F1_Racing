@@ -12,6 +12,9 @@
  *   4 players  P1     W A S D + C          P2  arrow keys + Shift
  *              P3     T F G H + B          P4  I J K L + M
  *
+ * On top of that, players one and two each have a classic-view switch - R and Enter -
+ * which steps between the cockpit and the rear-view camera. See CLASSIC_KEYS.
+ *
  * Player 3's keys only do anything in a 3 or 4 player race, and player 4's only in a
  * 4 player race - there is no car for them to drive otherwise. Players 1 and 2 keep
  * exactly the keys they have always had.
@@ -43,6 +46,33 @@ export function keysFor(playerIndex, mode) {
   if (playerIndex < 0 || playerIndex >= mode) return null;
   if (mode === 1) return SOLO_KEYS;
   return PLAYER_KEYS[playerIndex] || null;
+}
+
+/**
+ * The classic-view switch: one key each for players one and two, stepping between
+ * the cockpit and the rear-view camera.
+ *
+ * Note what this does NOT do: it does not follow the solo remap. The driving keys
+ * change when you play on your own - one person gets the arrow keys rather than
+ * WASD - but R is player one's classic switch whether or not anybody else is
+ * playing, because on your own you ARE player one and being given a different key
+ * for the same thing depending on who else turned up would be no help to anybody.
+ *
+ * Players three and four have no classic switch. Their hands are already full, and
+ * every key near them belongs to somebody.
+ */
+export const CLASSIC_KEYS = ['r', 'Enter'];
+
+export function classicKeyFor(playerIndex, mode) {
+  if (playerIndex < 0 || playerIndex >= mode) return null;
+  return CLASSIC_KEYS[playerIndex] || null;
+}
+
+/** How to write the classic switch on a menu, or '' for a player who has none. */
+export function classicLabel(playerIndex, mode) {
+  const key = classicKeyFor(playerIndex, mode);
+  if (!key) return '';
+  return `${key === 'Enter' ? 'Enter' : key.toUpperCase()} for cockpit / looking behind`;
 }
 
 /** Human-readable control summary, for the menus. */
@@ -148,5 +178,16 @@ export class InputManager {
     const map = keysFor(playerIndex, mode);
     if (map && this.consume(map.camera)) return true;
     return playerIndex === 0 ? !!this.alternate?.cameraPressed() : false;
+  }
+
+  /**
+   * True once per press of this player's classic-view switch.
+   *
+   * Edge-triggered like the camera key: holding it must sit on one view rather than
+   * flicking between the cockpit and the mirror many times a second.
+   */
+  classicPressed(playerIndex, mode) {
+    const key = classicKeyFor(playerIndex, mode);
+    return !!key && this.consume(key);
   }
 }

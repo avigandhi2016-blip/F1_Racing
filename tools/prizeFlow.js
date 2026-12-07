@@ -16,8 +16,9 @@
  * this has to work in both.
  */
 import '../src/main.js';
-import { PRIZE_COST, PODIUM_POINTS, TITLE_POINTS } from '../src/profiles.js';
+import { PRIZE_COST, podiumPointsFor, TITLE_POINTS } from '../src/profiles.js';
 import { CELEBRATION_SECONDS } from '../src/ui/screens.js';
+import { TEAMS } from '../src/data/teams.js';
 
 const params = new URLSearchParams(location.search);
 const wantMobile = params.get('device') === 'mobile';
@@ -126,8 +127,8 @@ const tapFirst = (sel) => {
   if (!race) { finish(); return; }
 
   const mine = race.players[0];
-  log(race.cars.length === 14 && mine.driver.custom === true && mine.team.id === 'ferrari',
-    'you are in your own car and the grid is still 14',
+  log(race.cars.length === TEAMS.length * 2 && mine.driver.custom === true && mine.team.id === 'ferrari',
+    'you are in your own car and the grid is still full',
     `${race.cars.length} cars, you are ${mine.driver.code} for ${mine.team.name}`);
 
   const botsInPrizeCars = race.cars.filter((c) => !c.isPlayer && c.driver.custom).length;
@@ -152,8 +153,11 @@ const tapFirst = (sel) => {
   log(celebrated && message === 'Congrats, you got on the podium!',
     'a podium finish gets the podium message', `"${message}"`);
   log(bits >= 20, 'a podium finish gets confetti', `${bits} pieces falling`);
-  log(text('.celebration-sub').includes(`+${PODIUM_POINTS}`),
-    'the message says what was earned', `"${text('.celebration-sub')}"`);
+  // What a podium pays depends on how long the race was, so ask the race.
+  const worth = podiumPointsFor(race.laps);
+  log(text('.celebration-sub').includes(`+${worth}`),
+    'the message says what was earned',
+    `"${text('.celebration-sub')}" for a ${race.laps}-lap race`);
 
   // It must hold for three seconds, and the results must not be up yet.
   const resultsEarly = count('.results-row') > 0;
@@ -161,9 +165,9 @@ const tapFirst = (sel) => {
   log(!resultsEarly && goneBy, 'the results wait until the message has had its time',
     `results appeared after the ${CELEBRATION_SECONDS}s message, not before it`);
 
-  log(game.store.prizePoints(me.id) === pointsBefore + PODIUM_POINTS,
-    'the podium pays prize points',
-    `${pointsBefore} -> ${game.store.prizePoints(me.id)}`);
+  log(game.store.prizePoints(me.id) === pointsBefore + worth,
+    'the podium pays prize points for the length of the race',
+    `${pointsBefore} -> ${game.store.prizePoints(me.id)} (+${worth} for ${race.laps} laps)`);
 
   /* --- and the driver is handed back --- */
   tapCard('.action-card', 'Back to menu');

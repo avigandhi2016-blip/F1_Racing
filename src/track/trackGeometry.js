@@ -332,6 +332,14 @@ function resample(pts, step) {
 }
 
 /** Light smoothing pass (closed loop) to remove authoring stair-steps. */
+/**
+ * Is a point of the lap inside a stretch that may wrap past the start line?
+ * Both ends are already wrapped into 0..length.
+ */
+function spanCovers(s, from, to) {
+  return from < to ? (s >= from && s <= to) : (s >= from || s <= to);
+}
+
 function smoothClosed(samples, key, passes, strength = 0.25) {
   const n = samples.length;
   for (let p = 0; p < passes; p++) {
@@ -604,6 +612,12 @@ class SampleGrid {
  * 5. The Track object
  * ------------------------------------------------------------------ */
 
+/**
+ * How many pit boxes every circuit is laid out with. The regular field is 22 cars,
+ * and a prize driver can occasionally join as an extra car, so there is room to spare.
+ */
+export const PIT_BOX_COUNT = 24;
+
 export class Track {
   constructor(def) {
     this.def = def;
@@ -666,6 +680,17 @@ export class Track {
    * The pit lane: a paved strip alongside the first straight, between the kerb and
    * the barrier (which is pushed out to make room for it). Cars peel in just after
    * the start line, stop in the boxes, and rejoin before the first corner.
+   *
+   * Built in two strips, the way a real pit lane is:
+   *
+   *   - the FAST LANE, nearest the circuit, which is the bit you drive down. It is
+   *     wide enough to hold a line of your own in, to move over for somebody coming
+   *     out of their box, and to get it wrong;
+   *   - the WORKING LANE behind it, where the boxes and the crews are, and where
+   *     nobody drives through at speed.
+   *
+   * A pit wall runs down the inside and the garages close off the outside, so the
+   * lane is genuinely enclosed rather than being a painted suggestion.
    */
   buildPitLane() {
     // Length of the first straight, which is where the pits go.
@@ -673,23 +698,57 @@ export class Track {
     const straight = Math.max(120, first ? first.s : 200);
     const halfWidth = this.samples[0].width * 0.5;
 
+    // Every distance below is measured out from the centreline of the circuit.
+    const innerEdge = halfWidth + 2.4;    // pit wall, on the circuit side
+    const fastEdge = halfWidth + 9.4;     // the line the boxes begin at
+    const outerEdge = halfWidth + 15.4;   // the garage frontage
+
     this.pit = {
       entryS: this.wrapS(straight * 0.07),
       boxS: this.wrapS(straight * 0.46),
       exitS: this.wrapS(straight * 0.90),
-      // Distance from the centreline out to the middle of the pit lane. Negative,
-      // so the pits are on the left, away from the racing line's usual side.
-      lateral: -(halfWidth + 6.5),
-      innerEdge: halfWidth + 2.4,
-      outerEdge: halfWidth + 10.6,
+      // All negative, which puts the pits on the driver's RIGHT: a car answering a
+      // left-hand steering command moves toward +lateral, so -lateral is the right.
+      // (Getting this backwards is what inverted the pit-lane steering once.)
+      // `lateral` is the middle of the fast lane - where a car sits when nobody is
+      // steering it anywhere else.
+      lateral: -(innerEdge + fastEdge) / 2,
+      // The middle of the boxes, out in front of the garages.
+      boxLateral: -(fastEdge + outerEdge) / 2,
+      innerEdge,
+      fastEdge,
+      outerEdge,
+      // How far either way a car can move within the fast lane before it is against
+      // one of the two lines. Read by the race, which does the steering.
+      fastHalfWidth: (fastEdge - innerEdge) / 2,
       speedLimit: 22,        // m/s, about 80 km/h
       stopSeconds: 3.4,      // how long the tyre change takes
     };
     // Every car needs its OWN box, spread along the lane - otherwise the whole field
     // tries to stop on the same square metre and ends up in a heap.
     const usable = Math.max(80, straight * 0.62);
-    this.pit.boxSpacing = Math.min(26, usable / 14);
+    this.pit.boxCount = PIT_BOX_COUNT;
+    this.pit.boxSpacing = Math.min(26, usable / PIT_BOX_COUNT);
     this.pit.firstBoxS = this.wrapS(straight * 0.20);
+    /* The pit wall does not run the whole length of the lane: cars have to cross that
+     * line to get in at one end and out at the other, so it stops short of both.
+     *
+     * A car arrives at the entry already down to the pit limit - the braking is done
+     * out on the circuit, see PIT_APPROACH in raceState - so the opening only has to
+     * be long enough for the car to move across the width of the lane, which takes
+     * about thirty metres. The exit needs a little more, because a car leaving its
+     * box is picking up speed as it crosses back over.
+     *
+     * Both are worked out from the length of THIS lane rather than fixed, so a short
+     * circuit gets a short wall instead of an impossible one - and if there is not
+     * enough lane left over to be worth walling, it goes without.
+     */
+    const laneRun = this.deltaS(this.pit.entryS, this.pit.exitS);
+    const openIn = Math.min(Math.max(laneRun * 0.2, 45), 70);
+    const openOut = Math.min(Math.max(laneRun * 0.1, 30), 45);
+    this.pit.hasWall = laneRun - openIn - openOut > 30;
+    this.pit.wallFromS = this.wrapS(this.pit.entryS + openIn);
+    this.pit.wallToS = this.wrapS(this.pit.exitS - openOut);
     // Barrier gets pushed out along this stretch so the pit lane fits inside it.
     const needed = this.pit.outerEdge - halfWidth + 2.5;
     for (const s of this.samples) {
@@ -704,10 +763,16 @@ export class Track {
 
   /** True for the stretch of lap the pit lane runs alongside. */
   pitStretchCovers(s) {
-    const from = this.pit.entryS - 40;
-    const to = this.pit.exitS + 40;
-    const w = this.wrapS(s);
-    return from < to ? (w >= from && w <= to) : (w >= from || w <= to);
+    return spanCovers(this.wrapS(s), this.pit.entryS - 40, this.pit.exitS + 40);
+  }
+
+  /**
+   * True where the pit wall actually stands - the enclosed middle of the lane, with
+   * the openings at each end left out so cars can get in and back out again.
+   */
+  pitWallCovers(s) {
+    if (!this.pit?.hasWall) return false;
+    return spanCovers(this.wrapS(s), this.pit.wallFromS, this.pit.wallToS);
   }
 
   /** Is this position inside the pit lane surface? */
@@ -722,15 +787,25 @@ export class Track {
     return this.wrapS(this.pit.firstBoxS + index * this.pit.boxSpacing);
   }
 
-  /** Where the pit lane wants a car to be at a given point of the lap. */
-  pitPointAt(s) {
+  /**
+   * A point in the pit lane: a distance along the lap, and how far out across it.
+   *
+   * @param lateral how far from the circuit's centreline, negative into the pits.
+   *                Defaults to the middle of the fast lane.
+   */
+  pitPointAt(s, lateral = this.pit.lateral) {
     const smp = this.sampleAtS(s);
     return {
-      x: smp.x + smp.nx * this.pit.lateral,
+      x: smp.x + smp.nx * lateral,
       y: smp.y,
-      z: smp.z + smp.nz * this.pit.lateral,
+      z: smp.z + smp.nz * lateral,
       sample: smp,
     };
+  }
+
+  /** The middle of a box, out in the working lane where the crew are standing. */
+  pitBoxPointAt(s) {
+    return this.pitPointAt(s, this.pit.boxLateral);
   }
 
   sampleAtS(s) {
@@ -758,7 +833,11 @@ export class Track {
   /**
    * Locate a world position on the track.
    * Returns { s, lateral, width, sample, onTrack, surface, height, grade }.
-   * `lateral` is signed: positive = right of the direction of travel.
+   *
+   * `lateral` is signed, and the sign is the opposite of what you might guess:
+   * positive is to the driver's LEFT. A car given a left-hand steering command (+1,
+   * see InputManager.driveInput) moves toward positive lateral. Anything that has to
+   * turn a steering key into a direction across the road depends on this.
    */
   locate(x, z, hintIndex = -1) {
     let best = -1;
@@ -820,10 +899,15 @@ export class Track {
     return this.racingLine[i];
   }
 
-  /** Grid slots: 14 staggered positions behind the start line. */
+  /** Grid slots: `count` staggered positions behind the start line. */
   startingGrid(count) {
     const slots = [];
-    const rowGap = 11;
+    /* Eleven metres a row for a field of up to 14. A bigger field closes the rows up
+     * (never under eight metres, which is a real grid's spacing) so the whole grid
+     * still fits the same 80 m of straight. Spread out any further, the back rows end
+     * up on the final corner, where the cars there trip over each other at the start. */
+    const rows = Math.ceil(count / 2);
+    const rowGap = rows > 7 ? Math.max(8, 66 / (rows - 1)) : 11;
     const sideGap = 3.0;
     for (let i = 0; i < count; i++) {
       const row = Math.floor(i / 2);

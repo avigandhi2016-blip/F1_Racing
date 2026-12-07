@@ -59,7 +59,7 @@ const stillPitting = [];
 const started = Date.now();
 
 console.log(`\n=== A ${laps}-lap championship over ${champ.total} circuits ===`);
-if (length.pitLap) console.log(`compulsory pit stop on lap ${length.pitLap} of every race`);
+if (length.stops) console.log('pit stops planned per team, scaled to the race length');
 
 while (!champ.complete) {
   const round = champ.round;
@@ -86,11 +86,13 @@ while (!champ.complete) {
     stillPitting.push(`round ${round}: ${inPits.map((c) => c.driver.code).join(' ')} `
       + 'were still in the pits when the leader finished');
   }
-  if (length.pitLap) {
-    const missed = race.cars.filter((c) => !c.hasPitted);
+  if (length.stops) {
+    // Each car has its own plan, so the question is whether it served the plan it
+    // was given - not whether it stopped some fixed number of times.
+    const missed = race.cars.filter((c) => c.pitStops < c.pitPlan.length && !c.pitState);
     if (missed.length) {
-      problems.push(`round ${round}: ${missed.length} car(s) never pitted `
-        + `(${missed.map((c) => c.driver.code).join(' ')})`);
+      problems.push(`round ${round}: ${missed.length} car(s) did not serve their strategy `
+        + `(${missed.map((c) => `${c.driver.code} ${c.pitStops}/${c.pitPlan.length}`).join(' ')})`);
     }
   }
 
