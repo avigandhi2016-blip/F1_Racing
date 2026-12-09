@@ -64,7 +64,7 @@ export function showDeviceSelect(suggested = 'desktop') {
       {
         id: 'mobile', title: 'Mobile',
         desc: 'On-screen controls for a phone or tablet. One player.',
-        keys: 'Joystick on the left · accelerate, brake and camera on the right',
+        keys: 'Choose keyboard keys or arrow buttons next',
       },
     ];
 
@@ -90,13 +90,92 @@ export function showDeviceSelect(suggested = 'desktop') {
   });
 }
 
+/* ---------------------- choose mobile controls --------------------- */
+
+/** How each touch layout is described on the menus. */
+const TOUCH_LAYOUT_KEYS = {
+  joystick: 'Left and right arrows on the left · forward, back, brake and camera on the right',
+  keyboard: 'Arrow keys on the right · Space to brake and Shift for camera on the left',
+};
+
+/**
+ * Shown after "Mobile": which on-screen controls to race with.
+ *
+ * Both drive the car through the same input as the keyboard; they differ only in how
+ * the buttons are laid out, so the player can pick whichever suits their hands.
+ *
+ * @param suggested 'joystick' or 'keyboard' - which one to start highlighted
+ * @returns 'keyboard' | 'joystick'
+ */
+export function showMobileControlsSelect(suggested = 'joystick') {
+  return new Promise((resolve) => {
+    const ui = clear();
+    const wrap = el('div', 'screen device-screen controls-screen');
+
+    const brand = el('div', 'brand');
+    brand.appendChild(el('div', 'brand-mark', 'APEX'));
+    brand.appendChild(el('div', 'brand-sub', 'GRAND PRIX'));
+    wrap.appendChild(brand);
+
+    wrap.appendChild(header('Choose your controls',
+      'How the on-screen buttons are laid out. Both drive exactly the same car.'));
+
+    const grid = el('div', 'event-grid');
+    const options = [
+      {
+        id: 'keyboard', title: 'Keyboard',
+        desc: 'Keyboard-style keys on screen, laid out like the arrow keys.',
+        keys: TOUCH_LAYOUT_KEYS.keyboard,
+        preview: ['SHIFT', 'SPACE', '▲', '◀', '▼', '▶'],
+      },
+      {
+        id: 'joystick', title: 'Joystick',
+        desc: 'Big round arcade buttons: steer with one thumb, drive with the other.',
+        keys: TOUCH_LAYOUT_KEYS.joystick,
+        preview: ['◀', '▶', 'CAM', 'BRAKE', '▲', '▼'],
+      },
+    ];
+
+    const cards = options.map((option) => {
+      const card = el('div', `card event-card device-card controls-card controls-${option.id}`);
+      const preview = el('div', 'controls-preview');
+      const left = el('div', 'controls-preview-side');
+      const right = el('div', 'controls-preview-side');
+      // The first two sit on the left of the screen, the rest on the right.
+      option.preview.forEach((label, i) => {
+        (i < 2 ? left : right).appendChild(el('span', 'controls-preview-btn', label));
+      });
+      preview.appendChild(left);
+      preview.appendChild(right);
+      card.appendChild(preview);
+      card.appendChild(el('div', 'card-title', option.title));
+      card.appendChild(el('div', 'card-desc', option.desc));
+      card.appendChild(el('div', 'card-keys', option.keys));
+      grid.appendChild(card);
+      return card;
+    });
+    grid.style.setProperty('--cols', '2');
+
+    wrap.appendChild(grid);
+    wrap.appendChild(hint('Tap a card to choose · change it any time from the device screen'));
+    ui.appendChild(wrap);
+
+    const teardown = makeSelectable(cards, {
+      columns: 2,
+      initialFocus: Math.max(0, options.findIndex((o) => o.id === suggested)),
+      onChoose: (i) => { teardown(); resolve(options[i].id); },
+    });
+  });
+}
+
 /* ----------------------------- title ------------------------------- */
 
 /**
  * @param device 'desktop' or 'mobile'
+ * @param layout on mobile, which on-screen controls were chosen
  * @returns 1, 2, or the string 'device' to go back and change device
  */
-export function showTitle(device = 'desktop') {
+export function showTitle(device = 'desktop', layout = 'joystick') {
   return new Promise((resolve) => {
     const ui = clear();
     const wrap = el('div', 'screen title-screen');
@@ -117,7 +196,7 @@ export function showTitle(device = 'desktop') {
       {
         mode: 1, title: 'Start racing',
         desc: `You against ${TEAMS.length * 2 - 1} AI drivers.`,
-        keys: 'Joystick on the left · accelerate, brake and camera on the right',
+        keys: TOUCH_LAYOUT_KEYS[layout] || TOUCH_LAYOUT_KEYS.joystick,
       },
       {
         mode: 'championship', title: 'Championship',
@@ -141,7 +220,7 @@ export function showTitle(device = 'desktop') {
       },
       {
         mode: 'device', title: 'Change device',
-        desc: 'Go back and switch to desktop and keyboard controls.',
+        desc: 'Go back and switch to desktop, or pick other on-screen controls.',
         keys: 'Two-player split screen lives on desktop',
       },
     ] : [

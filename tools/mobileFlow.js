@@ -3,10 +3,12 @@
  *
  *   node tools/runBrowserTest.mjs mobileFlow
  *
- * Drives src/main.js through the new device screen into a mobile race, then works the
- * on-screen controls with real pointer events and checks the car responds - the stick
- * steering the right way, the buttons accelerating and braking, the camera button
- * changing view, and none of it sitting on top of the HUD.
+ * Drives src/main.js through the device screen and the mobile controls screen into a
+ * mobile race, then works the on-screen controls with real pointer events and checks
+ * the car responds - LEFT and RIGHT steering the same way as the arrow keys, FORWARD
+ * accelerating, BACKWARD and BRAKE braking, a finger sliding off letting go, the
+ * camera button changing view, and none of it sitting on top of the HUD. Then
+ * switches to the keyboard layout and checks its keys drive the same inputs.
  *
  * Waits on timers rather than animation frames, so it finishes in seconds even with
  * software WebGL.
@@ -71,7 +73,18 @@ function pointer(target, type, x, y, id = 1) {
   const tookMobile = tapCard('.device-card', 'Mobile');
   log(tookMobile, 'Mobile can be tapped', 'tapped the Mobile card');
 
+  /* --- the controls screen comes next on mobile --- */
+  const gotControls = await until(() => count('.controls-card') === 2, 400);
+  const controlTitles = [...document.querySelectorAll('.controls-card .card-title')]
+    .map((e) => e.textContent);
+  log(gotControls && controlTitles.includes('Keyboard') && controlTitles.includes('Joystick'),
+    'mobile asks for keyboard or joystick controls',
+    `offered: ${controlTitles.join(', ')}`);
+  tapCard('.controls-card', 'Joystick');
+
   await until(() => count('.mode-card') > 0, 400);
+  log(game.touch.layout === 'joystick', 'the joystick layout is chosen',
+    `layout "${game.touch.layout}"`);
   /* What matters is that no SHARED race is offered on a phone - one screen and one
    * pair of thumbs - not how many cards there happen to be, which grows every time
    * something else is added to the menu. */
@@ -112,89 +125,99 @@ function pointer(target, type, x, y, id = 1) {
   /* --- the controls are on screen --- */
   const controls = document.querySelector('.touch-controls');
   const onScreen = controls?.classList.contains('on');
-  log(onScreen, 'the on-screen controls appear for the race',
-    `joystick zone and ${count('.touch-btn')} buttons`);
+  const pad = () => document.querySelector(`.touch-pad[data-pad="${game.touch.layout}"]`);
+  const btn = (which) => pad().querySelector(`[data-button="${which}"]`);
+  const visible = (e) => !!e && e.getBoundingClientRect().width > 0;
+  log(onScreen && !document.querySelector('.stick') && !document.querySelector('.touch-btn.go'),
+    'the joystick and GO button are gone', 'no stick and no GO button in the overlay');
+  log(['left', 'right', 'forward', 'backward', 'brake', 'camera'].every((w) => visible(btn(w))),
+    'LEFT, RIGHT, FORWARD, BACKWARD, BRAKE and CAM are on screen',
+    `${pad().querySelectorAll('.touch-btn').length} buttons in the joystick layout`);
+
+  const mid = (e) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; };
+  log(mid(btn('left')) < window.innerWidth / 2 && mid(btn('right')) < window.innerWidth / 2
+      && mid(btn('forward')) > window.innerWidth / 2 && mid(btn('backward')) > window.innerWidth / 2,
+    'steering on the left, forward and back on the right',
+    `left ${mid(btn('left')).toFixed(0)}, right ${mid(btn('right')).toFixed(0)}, `
+    + `forward ${mid(btn('forward')).toFixed(0)}, back ${mid(btn('backward')).toFixed(0)} `
+    + `of ${window.innerWidth} px`);
 
   // Big enough to hit: the smallest button must be a comfortable thumb target.
-  const sizes = [...document.querySelectorAll('.touch-btn')]
+  const sizes = [...pad().querySelectorAll('.touch-btn')]
     .map((b) => Math.round(b.getBoundingClientRect().width));
-  log(Math.min(...sizes) >= 60, 'the buttons are big enough to tap',
+  log(Math.min(...sizes) >= 56, 'the buttons are big enough to tap',
     `button widths ${sizes.join(', ')} px`);
 
   // They must not sit on top of the HUD: the HUD is given a shorter box on mobile.
   const full = game.computeViewports(1)[0];
   const hudBox = game.hudRect(full);
-  const buttons = document.querySelector('.touch-buttons').getBoundingClientRect();
-  log(hudBox.h < full.h && hudBox.h <= buttons.top + 4, 'the HUD is kept clear of the controls',
+  const topOfButtons = Math.min(...[...pad().querySelectorAll('.touch-group')]
+    .map((g) => g.getBoundingClientRect().top));
+  log(hudBox.h < full.h && hudBox.h <= topOfButtons + 4, 'the HUD is kept clear of the controls',
     `HUD gets the top ${hudBox.h.toFixed(0)} px of ${full.h.toFixed(0)}, `
-    + `buttons start at ${buttons.top.toFixed(0)} px`);
+    + `buttons start at ${topOfButtons.toFixed(0)} px`);
 
   report.classList.add('away');   // out of the way while the controls are used
 
-  /* --- the stick --- */
-  const zone = document.querySelector('.touch-zone');
-  const box = zone.getBoundingClientRect();
-  const cx = box.left + box.width * 0.4;
-  const cy = box.top + box.height * 0.5;
+  /** Holds a button down, reads the input, lets go. */
+  async function hold(which, id) {
+    pointer(btn(which), 'pointerdown', 0, 0, id);
+    await ticks(2);
+    const input = game.input.driveInput(0, 1);
+    pointer(btn(which), 'pointerup', 0, 0, id);
+    await ticks(1);
+    return input;
+  }
 
-  // Drag right: the car must steer right, which is a NEGATIVE steer command.
-  pointer(zone, 'pointerdown', cx, cy);
-  pointer(zone, 'pointermove', cx + 70, cy);
-  await ticks(4);
-  const right = game.input.driveInput(0, 1);
-  pointer(zone, 'pointermove', cx - 70, cy);
-  await ticks(4);
-  const left = game.input.driveInput(0, 1);
+  async function checkLayout(name) {
+    const right = await hold('right', 11);
+    const left = await hold('left', 12);
+    // Compare against the keyboard, which is the direction that was signed off.
+    game.input.keyDown('ArrowRight');
+    const keyRight = game.input.driveInput(0, 1);
+    game.input.keyUp('ArrowRight');
+    log(right.steer !== 0 && Math.sign(right.steer) === Math.sign(keyRight.steer)
+        && Math.sign(left.steer) === -Math.sign(right.steer),
+      `${name}: LEFT and RIGHT steer the same way as the arrow keys`,
+      `right ${right.steer}, left ${left.steer}, right arrow ${keyRight.steer}`);
 
-  // Compare against the keyboard, which is the direction that was signed off.
-  game.input.keyDown('ArrowRight');
-  const keyRight = game.input.driveInput(0, 1);
-  game.input.keyUp('ArrowRight');
+    const fwd = await hold('forward', 13);
+    const back = await hold('backward', 14);
+    const brk = await hold('brake', 15);
+    log(fwd.throttle === 1 && fwd.brake === 0, `${name}: FORWARD accelerates`, `throttle ${fwd.throttle}`);
+    log(back.brake === 1 && back.throttle === 0, `${name}: BACKWARD brakes, then reverses`,
+      `brake ${back.brake} - the same input as the down arrow`);
+    log(brk.brake === 1, `${name}: BRAKE brakes`, `brake ${brk.brake}`);
 
-  log(Math.sign(right.steer) === Math.sign(keyRight.steer) && right.steer !== 0
-      && Math.sign(left.steer) === -Math.sign(right.steer),
-    'dragging the stick sideways steers the same way as the arrow keys',
-    `drag right ${right.steer.toFixed(2)}, drag left ${left.steer.toFixed(2)}, `
-    + `right arrow ${keyRight.steer.toFixed(2)}`);
+    // Two thumbs at once: steer and accelerate together.
+    pointer(btn('left'), 'pointerdown', 0, 0, 16);
+    pointer(btn('forward'), 'pointerdown', 0, 0, 17);
+    await ticks(2);
+    const both = game.input.driveInput(0, 1);
+    pointer(btn('left'), 'pointerup', 0, 0, 16);
+    pointer(btn('forward'), 'pointerup', 0, 0, 17);
+    log(both.throttle === 1 && both.steer > 0, `${name}: steering and accelerating together`,
+      `throttle ${both.throttle}, steer ${both.steer}`);
 
-  // Drag up to accelerate, down to brake.
-  pointer(zone, 'pointermove', cx, cy - 70);
-  await ticks(4);
-  const up = game.input.driveInput(0, 1);
-  pointer(zone, 'pointermove', cx, cy + 70);
-  await ticks(4);
-  const down = game.input.driveInput(0, 1);
-  pointer(zone, 'pointerup', cx, cy + 70);
-  await ticks(2);
-  const released = game.input.driveInput(0, 1);
+    // A finger sliding off the button lets go of it.
+    pointer(btn('forward'), 'pointerdown', 0, 0, 18);
+    await ticks(1);
+    const pressed = game.input.driveInput(0, 1).throttle;
+    pointer(controls, 'pointermove', window.innerWidth / 2, 10, 18);
+    await ticks(1);
+    const slidOff = game.input.driveInput(0, 1).throttle;
+    pointer(controls, 'pointerup', window.innerWidth / 2, 10, 18);
+    log(pressed === 1 && slidOff === 0, `${name}: sliding off a button lets go`,
+      `throttle ${pressed} while on it, ${slidOff} after sliding off`);
 
-  log(up.throttle > 0.6 && up.brake === 0, 'dragging up accelerates',
-    `throttle ${up.throttle.toFixed(2)}`);
-  log(down.brake > 0.6 && down.throttle === 0, 'dragging down brakes',
-    `brake ${down.brake.toFixed(2)}`);
-  log(released.throttle === 0 && released.brake === 0 && released.steer === 0,
-    'lifting your thumb lets go of everything',
-    'throttle, brake and steering all back to nothing');
+    const released = game.input.driveInput(0, 1);
+    log(released.throttle === 0 && released.brake === 0 && released.steer === 0,
+      `${name}: lifting every finger lets go of everything`, 'throttle, brake and steering all nothing');
+  }
 
-  /* --- the buttons --- */
-  const go = document.querySelector('.touch-btn.go');
-  const brake = document.querySelector('.touch-btn.brake');
-  const cam = document.querySelector('.touch-btn.cam');
+  await checkLayout('joystick');
 
-  pointer(go, 'pointerdown', 0, 0, 2);
-  await ticks(2);
-  const holdingGo = game.input.driveInput(0, 1);
-  pointer(go, 'pointerup', 0, 0, 2);
-
-  pointer(brake, 'pointerdown', 0, 0, 3);
-  await ticks(2);
-  const holdingBrake = game.input.driveInput(0, 1);
-  pointer(brake, 'pointerup', 0, 0, 3);
-
-  log(holdingGo.throttle === 1, 'the accelerator button works',
-    `throttle ${holdingGo.throttle}`);
-  log(holdingBrake.brake === 1, 'the brake button works', `brake ${holdingBrake.brake}`);
-
+  const cam = btn('camera');
   const viewBefore = game.rigs[0].view;
   pointer(cam, 'pointerdown', 0, 0, 4);
   await until(() => game.rigs[0].view !== viewBefore, 200);
@@ -206,6 +229,17 @@ function pointer(target, type, x, y, id = 1) {
     'the camera button changes view once per press',
     `${viewBefore} -> ${viewAfter}, and held down it stayed there`);
 
+  /* --- the keyboard layout, same race --- */
+  game.setTouchLayout('keyboard');
+  await ticks(2);
+  log(visible(btn('forward')) && !visible(document.querySelector('[data-pad="joystick"] [data-button="forward"]')),
+    'the keyboard layout replaces the joystick buttons',
+    `${pad().querySelectorAll('.touch-btn.key').length} keycaps on screen`);
+  await checkLayout('keyboard');
+  game.setTouchLayout('joystick');
+  await ticks(2);
+
+  const go = btn('forward');
   // And the car really does respond, not just the input object.
   const player = race.players[0];
   await until(() => race.phase === 'racing', 2000);

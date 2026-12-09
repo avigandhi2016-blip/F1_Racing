@@ -1,39 +1,41 @@
 /**
  * Touch controls for playing on a phone or tablet.
  *
- * Left half of the screen: a joystick. Drag left to turn left, right to turn right,
- * up to accelerate, down to brake. It is a "floating" stick - it appears wherever the
- * thumb lands rather than in one fixed spot - because on a phone you cannot see where
- * your thumb is going and a fixed stick means constantly missing it.
+ * Two layouts, chosen on the screen after "Mobile":
  *
- * Right side: three big round buttons - accelerate, brake/reverse, and camera.
+ *   'joystick'  Big round arcade buttons. LEFT and RIGHT on the left of the screen;
+ *               FORWARD and BACKWARD on the right, with BRAKE and CAM beside them.
+ *   'keyboard'  Square keycaps laid out like a keyboard: the arrow keys in their
+ *               usual inverted T on the right, a wide SPACE bar for the brake and a
+ *               SHIFT key for the camera on the left - the same keys a single player
+ *               uses on desktop.
  *
- * Both work at once and combine, so you can steer with the stick while holding the
- * accelerator button with the other thumb, which is how most people end up playing.
+ * Both layouts are plain buttons and report through `read()` in exactly the shape the
+ * keyboard produces, so the game loop - and the physics behind it, which already
+ * eases the wheel in and out - treats them like the arrow keys. BACKWARD and BRAKE
+ * are both the brake input, which brakes while rolling forwards and selects reverse
+ * once the car has stopped, just as the down arrow does.
  *
- * Everything is plain DOM over the canvas, and every control reports its state through
- * `read()`, so the game loop treats it exactly like the keyboard.
+ * Every finger is tracked on its own, so steering with one thumb while accelerating
+ * with the other works. A finger that slides off a button lets go of it; slide onto
+ * a neighbouring button and that one is pressed instead, so a thumb can roll from
+ * LEFT to RIGHT without lifting.
  */
 
-/** Below this fraction of the stick's radius, the input reads as zero. */
-const DEAD_ZONE = 0.14;
-/** How far the thumb travels for a full input, in CSS pixels. */
-const RANGE = 78;
+export const TOUCH_LAYOUTS = ['joystick', 'keyboard'];
+export const DEFAULT_TOUCH_LAYOUT = 'joystick';
 
 export class TouchControls {
   constructor(root = document.body) {
     this.root = root;
     this.el = null;
     this.active = false;
-
-    this.steer = 0;
-    this.throttle = 0;
-    this.brake = 0;
+    this.layout = DEFAULT_TOUCH_LAYOUT;
     this.cameraQueued = false;
 
-    // Pointer ids, so a finger on the stick and a finger on a button do not fight.
-    this.stickPointer = null;
-    this.buttonPointers = new Map();   // pointerId -> which button
+    // pointerId -> the button that finger is on, or null while it is down but between
+    // buttons. Sliding back onto a button presses it again.
+    this.pointers = new Map();
 
     this.onFirstInput = null;
   }
@@ -46,57 +48,91 @@ export class TouchControls {
     return !!coarse && points > 0;
   }
 
+  /** 'joystick' or 'keyboard'. Anything else falls back to the default. */
+  setLayout(layout) {
+    this.layout = TOUCH_LAYOUTS.includes(layout) ? layout : DEFAULT_TOUCH_LAYOUT;
+    this.release();
+    if (this.el) this.el.dataset.layout = this.layout;
+  }
+
   /* ------------------------------ building ------------------------------ */
 
   build() {
     if (this.el) return;
     const el = document.createElement('div');
     el.className = 'touch-controls';
+    el.dataset.layout = this.layout;
     el.innerHTML = `
-      <div class="touch-zone" data-zone="stick">
-        <div class="stick" hidden>
-          <div class="stick-base"></div>
-          <div class="stick-knob"></div>
+      <div class="touch-pad" data-pad="joystick">
+        <div class="touch-group touch-left">
+          <button class="touch-btn steer" data-button="left" aria-label="Steer left">
+            <span class="btn-icon">◀</span><span class="btn-label">LEFT</span>
+          </button>
+          <button class="touch-btn steer" data-button="right" aria-label="Steer right">
+            <span class="btn-icon">▶</span><span class="btn-label">RIGHT</span>
+          </button>
         </div>
-        <div class="stick-hint">Drag to steer<br>up to go, down to brake</div>
+        <div class="touch-group touch-right">
+          <button class="touch-btn cam" data-button="camera" aria-label="Change camera">
+            <span class="btn-icon">◉</span><span class="btn-label">CAM</span>
+          </button>
+          <button class="touch-btn brake" data-button="brake" aria-label="Brake and reverse">
+            <span class="btn-icon">■</span><span class="btn-label">BRAKE</span>
+          </button>
+          <div class="touch-stack">
+            <button class="touch-btn forward" data-button="forward" aria-label="Accelerate">
+              <span class="btn-icon">▲</span><span class="btn-label">FORWARD</span>
+            </button>
+            <button class="touch-btn backward" data-button="backward" aria-label="Slow down and reverse">
+              <span class="btn-icon">▼</span><span class="btn-label">BACK</span>
+            </button>
+          </div>
+        </div>
       </div>
-      <div class="touch-buttons">
-        <button class="touch-btn cam" data-button="camera" aria-label="Change camera">
-          <span class="btn-icon">◉</span><span class="btn-label">CAM</span>
-        </button>
-        <button class="touch-btn brake" data-button="brake" aria-label="Brake and reverse">
-          <span class="btn-icon">▼</span><span class="btn-label">BRAKE</span>
-        </button>
-        <button class="touch-btn go" data-button="throttle" aria-label="Accelerate">
-          <span class="btn-icon">▲</span><span class="btn-label">GO</span>
-        </button>
+      <div class="touch-pad" data-pad="keyboard">
+        <div class="touch-group touch-left key-left">
+          <button class="touch-btn key key-shift" data-button="camera" aria-label="Change camera">
+            <span class="key-cap">SHIFT</span><span class="key-label">camera</span>
+          </button>
+          <button class="touch-btn key key-space" data-button="brake" aria-label="Brake and reverse">
+            <span class="key-cap">SPACE</span><span class="key-label">brake</span>
+          </button>
+        </div>
+        <div class="touch-group touch-right key-arrows">
+          <button class="touch-btn key key-up" data-button="forward" aria-label="Accelerate">
+            <span class="key-cap">▲</span>
+          </button>
+          <button class="touch-btn key key-leftarrow" data-button="left" aria-label="Steer left">
+            <span class="key-cap">◀</span>
+          </button>
+          <button class="touch-btn key key-down" data-button="backward" aria-label="Slow down and reverse">
+            <span class="key-cap">▼</span>
+          </button>
+          <button class="touch-btn key key-rightarrow" data-button="right" aria-label="Steer right">
+            <span class="key-cap">▶</span>
+          </button>
+        </div>
       </div>`;
     this.root.appendChild(el);
-
     this.el = el;
-    this.zone = el.querySelector('[data-zone="stick"]');
-    this.stick = el.querySelector('.stick');
-    this.knob = el.querySelector('.stick-knob');
-    this.hint = el.querySelector('.stick-hint');
 
-    this.zone.addEventListener('pointerdown', (e) => this.stickDown(e));
-    this.zone.addEventListener('pointermove', (e) => this.stickMove(e));
-    this.zone.addEventListener('pointerup', (e) => this.stickUp(e));
-    this.zone.addEventListener('pointercancel', (e) => this.stickUp(e));
-
-    for (const btn of el.querySelectorAll('.touch-btn')) {
-      const which = btn.dataset.button;
-      btn.addEventListener('pointerdown', (e) => this.buttonDown(e, which, btn));
-      btn.addEventListener('pointerup', (e) => this.buttonUp(e, btn));
-      btn.addEventListener('pointercancel', (e) => this.buttonUp(e, btn));
-      btn.addEventListener('pointerleave', (e) => this.buttonUp(e, btn));
-      // Stop a long press turning into a text selection or a context menu.
-      btn.addEventListener('contextmenu', (e) => e.preventDefault());
-    }
+    // One set of listeners for the whole overlay: a finger is followed from wherever
+    // it lands, so sliding between buttons and off them can be handled in one place.
+    el.addEventListener('pointerdown', (e) => this.pointerDown(e));
+    el.addEventListener('pointermove', (e) => this.pointerMove(e));
+    el.addEventListener('pointerup', (e) => this.pointerUp(e));
+    el.addEventListener('pointercancel', (e) => this.pointerUp(e));
+    el.addEventListener('lostpointercapture', (e) => this.pointerUp(e));
+    // Stop a long press turning into a text selection or a context menu.
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    // A finger can be down when the app is switched away from; nothing would ever
+    // tell us it lifted.
+    window.addEventListener('blur', () => this.release());
   }
 
   show() {
     this.build();
+    this.el.dataset.layout = this.layout;
     this.el.classList.add('on');
     this.active = true;
   }
@@ -110,86 +146,70 @@ export class TouchControls {
 
   /** Lets go of everything - used when the race ends or a menu opens. */
   release() {
-    this.steer = 0;
-    this.throttle = 0;
-    this.brake = 0;
-    this.stickPointer = null;
-    this.buttonPointers.clear();
-    if (this.stick) this.stick.hidden = true;
-    if (this.el) {
-      for (const btn of this.el.querySelectorAll('.touch-btn')) btn.classList.remove('held');
-    }
+    this.pointers.clear();
+    this.refreshHeld();
   }
 
-  /* ------------------------------ the stick ----------------------------- */
+  /* ------------------------------ pointers ------------------------------ */
 
-  stickDown(e) {
-    if (this.stickPointer !== null) return;
-    this.stickPointer = e.pointerId;
-    capture(this.zone, e.pointerId);
-    this.originX = e.clientX;
-    this.originY = e.clientY;
-
-    const rect = this.zone.getBoundingClientRect();
-    this.stick.hidden = false;
-    this.stick.style.left = `${e.clientX - rect.left}px`;
-    this.stick.style.top = `${e.clientY - rect.top}px`;
-    this.knob.style.transform = 'translate(-50%, -50%)';
-    this.hint.classList.add('faded');
-    this.firstInput();
-    e.preventDefault();
+  /** The pad for the chosen layout. Buttons on the other one never count. */
+  get pad() {
+    return this.el?.querySelector(`.touch-pad[data-pad="${this.layout}"]`) || null;
   }
 
-  stickMove(e) {
-    if (e.pointerId !== this.stickPointer) return;
-    const dx = e.clientX - this.originX;
-    const dy = e.clientY - this.originY;
-
-    const nx = clamp(dx / RANGE, -1, 1);
-    const ny = clamp(dy / RANGE, -1, 1);
-
-    // Screen y grows downward, so dragging UP is a negative dy - that is the throttle.
-    this.steer = -curve(nx);            // dragging right must turn right on screen
-    this.throttle = curve(Math.max(0, -ny));
-    this.brake = curve(Math.max(0, ny));
-
-    const kx = nx * RANGE * 0.62;
-    const ky = ny * RANGE * 0.62;
-    this.knob.style.transform = `translate(calc(-50% + ${kx}px), calc(-50% + ${ky}px))`;
-    e.preventDefault();
+  /** The button of the active pad under this element, or null. */
+  buttonAt(target) {
+    const btn = target?.closest?.('.touch-btn');
+    return btn && this.pad?.contains(btn) ? btn : null;
   }
 
-  stickUp(e) {
-    if (e.pointerId !== this.stickPointer) return;
-    this.stickPointer = null;
-    this.steer = 0;
-    this.throttle = 0;
-    this.brake = 0;
-    this.stick.hidden = true;
-  }
-
-  /* ------------------------------ buttons ------------------------------- */
-
-  buttonDown(e, which, btn) {
-    this.buttonPointers.set(e.pointerId, which);
-    btn.classList.add('held');
+  pointerDown(e) {
+    const btn = this.buttonAt(e.target);
+    if (!btn) return;
+    this.pointers.set(e.pointerId, btn);
     // The camera is edge-triggered: one press, one change, however long it is held.
     // Set before capturing the pointer, so nothing can come between the press and it
     // being recorded.
-    if (which === 'camera') this.cameraQueued = true;
-    capture(btn, e.pointerId);
+    if (btn.dataset.button === 'camera') this.cameraQueued = true;
+    capture(this.el, e.pointerId);
+    this.refreshHeld();
     this.firstInput();
     e.preventDefault();
   }
 
-  buttonUp(e, btn) {
-    if (!this.buttonPointers.has(e.pointerId)) return;
-    this.buttonPointers.delete(e.pointerId);
-    btn.classList.remove('held');
+  pointerMove(e) {
+    if (!this.pointers.has(e.pointerId)) return;
+    // The pointer is captured by the overlay, so ask what is really under the finger.
+    const under = typeof document !== 'undefined' && document.elementFromPoint
+      ? document.elementFromPoint(e.clientX, e.clientY) : null;
+    let btn = this.buttonAt(under);
+    // Sliding onto the camera does not press it - only a deliberate tap does.
+    if (btn && btn.dataset.button === 'camera' && this.pointers.get(e.pointerId) !== btn) {
+      btn = null;
+    }
+    if (btn === this.pointers.get(e.pointerId)) return;
+    this.pointers.set(e.pointerId, btn);
+    this.refreshHeld();
+    e.preventDefault();
+  }
+
+  pointerUp(e) {
+    if (!this.pointers.has(e.pointerId)) return;
+    this.pointers.delete(e.pointerId);
+    this.refreshHeld();
+  }
+
+  /** Lights up exactly the buttons a finger is on. */
+  refreshHeld() {
+    if (!this.el) return;
+    const held = new Set(this.pointers.values());
+    for (const btn of this.el.querySelectorAll('.touch-btn')) {
+      btn.classList.toggle('held', held.has(btn));
+    }
   }
 
   buttonHeld(which) {
-    for (const value of this.buttonPointers.values()) if (value === which) return true;
+    for (const btn of this.pointers.values()) if (btn && btn.dataset.button === which) return true;
     return false;
   }
 
@@ -207,20 +227,28 @@ export class TouchControls {
    * exactly how much room is left.
    */
   controlHeight() {
-    if (!this.el || !this.active) return 0;
-    const box = this.el.querySelector('.touch-buttons')?.getBoundingClientRect();
-    if (!box || !box.height) return 0;
+    if (!this.el || !this.active || !this.pad) return 0;
+    let top = Infinity;
+    for (const group of this.pad.querySelectorAll('.touch-group')) {
+      const box = group.getBoundingClientRect();
+      if (box.height) top = Math.min(top, box.top);
+    }
+    if (!Number.isFinite(top)) return 0;
     const viewportHeight = window.visualViewport?.height || window.innerHeight;
-    return Math.max(0, viewportHeight - box.top) + 8;
+    return Math.max(0, viewportHeight - top) + 8;
   }
 
-  /** Stick and buttons combined, in the same shape the keyboard produces. */
+  /**
+   * The buttons, in the same shape the keyboard produces.
+   *
+   * Steering follows the keyboard's sign: LEFT is positive. See InputManager.driveInput.
+   */
   read() {
     if (!this.active) return null;
     return {
-      throttle: clamp(Math.max(this.throttle, this.buttonHeld('throttle') ? 1 : 0), 0, 1),
-      brake: clamp(Math.max(this.brake, this.buttonHeld('brake') ? 1 : 0), 0, 1),
-      steer: clamp(this.steer, -1, 1),
+      throttle: this.buttonHeld('forward') ? 1 : 0,
+      brake: this.buttonHeld('backward') || this.buttonHeld('brake') ? 1 : 0,
+      steer: (this.buttonHeld('left') ? 1 : 0) - (this.buttonHeld('right') ? 1 : 0),
     };
   }
 
@@ -238,29 +266,12 @@ export class TouchControls {
   }
 }
 
-function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
-
 /**
- * Capturing the pointer keeps a thumb that slides off a button still talking to it.
- * It is a nicety, not a requirement, and it throws if the browser has already let the
- * pointer go - so a failure here must never take the rest of the handler down with it.
- * That is exactly what happened to the camera button, which is set below the capture.
+ * Capturing the pointer keeps the overlay hearing about a finger after it slides off
+ * the button it landed on, which is how sliding off - and onto the next button - is
+ * noticed. It throws if the browser has already let the pointer go, so a failure here
+ * must never take the rest of the handler down with it.
  */
 function capture(el, pointerId) {
   try { el.setPointerCapture?.(pointerId); } catch { /* not captured; still works */ }
-}
-
-/**
- * Dead zone, then a gentle curve.
- *
- * Squaring the first part of the travel gives fine control for small corrections -
- * which is most of driving - while still reaching full lock at the edge. Without it,
- * a thumb is far too twitchy at speed.
- */
-function curve(v) {
-  const sign = v < 0 ? -1 : 1;
-  const m = Math.abs(v);
-  if (m < DEAD_ZONE) return 0;
-  const t = (m - DEAD_ZONE) / (1 - DEAD_ZONE);
-  return sign * (t * t * 0.65 + t * 0.35);
 }

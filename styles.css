@@ -679,9 +679,11 @@ html, body {
 /* ========================= touch controls ========================== */
 
 /*
- * Only ever visible in mobile mode. The stick zone is the left half of the screen
- * below the top HUD strip; the buttons sit bottom-right. Both are above the canvas
- * but below the menus, so a menu always takes the taps.
+ * Only ever visible in mobile mode, and only the pad for the layout that was chosen.
+ * Above the canvas but below the menus, so a menu always takes the taps.
+ *
+ * Sizes use clamp() against the short side of the screen, so a small phone held
+ * sideways and a large tablet both get buttons that fit a thumb.
  */
 .touch-controls {
   position: fixed;
@@ -691,74 +693,33 @@ html, body {
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
+  --btn: clamp(68px, 19vmin, 112px);
+  --gap: clamp(10px, 2.4vmin, 18px);
+  --edge: max(14px, env(safe-area-inset-left, 0px));
+  --edge-r: max(14px, env(safe-area-inset-right, 0px));
+  --edge-b: max(14px, env(safe-area-inset-bottom, 0px));
 }
 .touch-controls.on { display: block; }
 
-.touch-zone {
-  position: absolute;
-  left: 0;
-  top: 28%;
-  bottom: 0;
-  width: 52%;
-  touch-action: none;
-}
+.touch-pad { display: none; }
+.touch-controls[data-layout="joystick"] .touch-pad[data-pad="joystick"],
+.touch-controls[data-layout="keyboard"] .touch-pad[data-pad="keyboard"] { display: contents; }
 
-.stick {
+.touch-group {
   position: absolute;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-}
-.stick-base,
-.stick-knob {
-  position: absolute;
-  left: 0;
-  top: 0;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-}
-.stick-base {
-  width: 168px;
-  height: 168px;
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.10), rgba(0, 0, 0, 0.28));
-}
-.stick-knob {
-  width: 76px;
-  height: 76px;
-  border: 2px solid rgba(255, 211, 77, 0.9);
-  background: rgba(255, 211, 77, 0.35);
-  box-shadow: 0 0 22px rgba(255, 211, 77, 0.35);
-}
-
-.stick-hint {
-  position: absolute;
-  left: 26px;
-  bottom: 26px;
-  color: rgba(255, 255, 255, 0.45);
-  font-family: var(--font);
-  font-size: 13px;
-  line-height: 1.5;
-  letter-spacing: 0.3px;
-  pointer-events: none;
-  transition: opacity 0.4s ease;
-}
-.stick-hint.faded { opacity: 0; }
-
-.touch-buttons {
-  position: absolute;
-  right: 18px;
-  bottom: 18px;
+  bottom: var(--edge-b);
   display: flex;
   align-items: flex-end;
-  gap: 14px;
+  gap: var(--gap);
   touch-action: none;
 }
+.touch-left { left: var(--edge); }
+.touch-right { right: var(--edge-r); }
 
-/* Big enough to hit without looking: the smallest is 78px across. */
 .touch-btn {
-  width: 92px;
-  height: 92px;
+  width: var(--btn);
+  height: var(--btn);
+  padding: 0;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.35);
   background: rgba(10, 14, 20, 0.55);
@@ -771,40 +732,122 @@ html, body {
   gap: 2px;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
   transition: transform 0.08s ease, background 0.08s ease;
 }
-.touch-btn .btn-icon { font-size: 24px; line-height: 1; }
-.touch-btn .btn-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; }
-
-.touch-btn.go {
-  width: 112px;
-  height: 112px;
-  border-color: rgba(142, 240, 142, 0.8);
-  background: rgba(142, 240, 142, 0.22);
-}
-.touch-btn.brake {
-  border-color: rgba(255, 143, 107, 0.8);
-  background: rgba(255, 143, 107, 0.20);
-}
-.touch-btn.cam {
-  width: 78px;
-  height: 78px;
-  border-color: rgba(255, 211, 77, 0.7);
-  background: rgba(255, 211, 77, 0.16);
+.touch-btn .btn-icon { font-size: calc(var(--btn) * 0.28); line-height: 1; pointer-events: none; }
+.touch-btn .btn-label {
+  font-size: calc(var(--btn) * 0.11);
+  font-weight: 800;
+  letter-spacing: 1px;
+  pointer-events: none;
 }
 .touch-btn.held {
   transform: scale(0.94);
   background: rgba(255, 255, 255, 0.34);
 }
 
+/* ---- arrow buttons ('joystick' layout) ---- */
+.touch-btn.steer {
+  width: calc(var(--btn) * 1.1);
+  height: calc(var(--btn) * 1.1);
+  border-color: rgba(255, 211, 77, 0.75);
+  background: rgba(255, 211, 77, 0.14);
+}
+.touch-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+.touch-btn.forward {
+  border-color: rgba(142, 240, 142, 0.8);
+  background: rgba(142, 240, 142, 0.22);
+}
+.touch-btn.backward {
+  border-color: rgba(120, 190, 255, 0.75);
+  background: rgba(120, 190, 255, 0.18);
+}
+.touch-btn.brake {
+  border-color: rgba(255, 143, 107, 0.8);
+  background: rgba(255, 143, 107, 0.20);
+}
+.touch-btn.cam {
+  width: max(58px, calc(var(--btn) * 0.8));
+  height: max(58px, calc(var(--btn) * 0.8));
+  border-color: rgba(255, 211, 77, 0.7);
+  background: rgba(255, 211, 77, 0.16);
+}
+.touch-btn.forward.held,
+.touch-btn.backward.held,
+.touch-btn.brake.held,
+.touch-btn.steer.held { background: rgba(255, 255, 255, 0.34); }
+
+/* ---- keycaps ('keyboard' layout) ---- */
+.touch-btn.key {
+  --key: calc(var(--btn) * 0.92);
+  width: var(--key);
+  height: var(--key);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-bottom-width: 5px;
+  border-bottom-color: rgba(0, 0, 0, 0.55);
+  background: linear-gradient(rgba(44, 52, 66, 0.82), rgba(18, 22, 30, 0.82));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.touch-btn.key .key-cap {
+  font-size: calc(var(--key) * 0.3);
+  font-weight: 800;
+  letter-spacing: 1px;
+  line-height: 1;
+  pointer-events: none;
+}
+.touch-btn.key .key-label {
+  font-size: calc(var(--key) * 0.13);
+  color: var(--muted);
+  letter-spacing: 0.5px;
+  pointer-events: none;
+}
+.touch-btn.key.held {
+  transform: translateY(3px);
+  border-bottom-width: 2px;
+  border-color: var(--accent);
+  background: linear-gradient(rgba(255, 211, 77, 0.40), rgba(255, 211, 77, 0.22));
+}
+.key-shift .key-cap,
+.key-space .key-cap { font-size: calc(var(--key) * 0.2); }
+.key-shift { width: calc(var(--key) * 1.3) !important; }
+.key-space { width: calc(var(--key) * 2.4) !important; }
+.key-up .key-cap, .key-down .key-cap,
+.key-leftarrow .key-cap, .key-rightarrow .key-cap { color: var(--accent); }
+
+/* The arrow keys in their usual inverted T. */
+.key-arrows {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  grid-template-areas: ". up ." "left down right";
+  gap: calc(var(--gap) * 0.7);
+  align-items: end;
+}
+.key-up { grid-area: up; }
+.key-leftarrow { grid-area: left; }
+.key-down { grid-area: down; }
+.key-rightarrow { grid-area: right; }
+
 /* Short screens - a phone held sideways - get slightly smaller buttons. */
 @media (max-height: 420px) {
-  .touch-btn { width: 76px; height: 76px; }
-  .touch-btn.go { width: 92px; height: 92px; }
-  .touch-btn.cam { width: 66px; height: 66px; }
-  .stick-base { width: 140px; height: 140px; }
-  .stick-knob { width: 64px; height: 64px; }
-  .stick-hint { display: none; }
+  .touch-controls { --btn: clamp(60px, 21vmin, 84px); --gap: 10px; }
+}
+/* Very short screens have no room for FORWARD above BACKWARD: side by side instead,
+   FORWARD still outermost under the thumb. The arrow keys tighten up the same way. */
+@media (max-height: 340px) {
+  .touch-controls { --btn: 60px; --edge-b: 10px; }
+  .touch-stack { flex-direction: row-reverse; }
+  .touch-btn.key { --key: 54px; }
+  .key-arrows { gap: 6px; }
+}
+/* Tablets have room for bigger targets and a little more breathing space. */
+@media (min-width: 900px) and (min-height: 600px) {
+  .touch-controls { --btn: clamp(96px, 14vmin, 128px); --gap: 20px; }
 }
 
 /* Turn the phone sideways: a racing game in portrait is barely playable. */
@@ -1677,3 +1720,49 @@ body.mobile-mode #hud { touch-action: none; }
 .hidden-input { display: none; }
 
 .report-rating { margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--accent); }
+
+/* ===================== mobile controls choice ======================= */
+
+/* A little picture of each layout on its card: what sits left, what sits right. */
+.controls-preview {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--line);
+  min-height: 78px;
+}
+.controls-preview-side { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; }
+.controls-preview-side:last-child { justify-content: flex-end; max-width: 60%; }
+.controls-preview-btn {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: var(--text);
+}
+.controls-joystick .controls-preview-btn {
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 211, 77, 0.7);
+  background: rgba(255, 211, 77, 0.14);
+}
+.controls-keyboard .controls-preview-btn {
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-bottom-width: 3px;
+  background: linear-gradient(rgba(44, 52, 66, 0.9), rgba(18, 22, 30, 0.9));
+}
+.controls-card .card-title { font-size: 22px; }
+/* Short landscape phones: keep both cards and the header on one screen. */
+@media (max-height: 460px) {
+  .controls-screen .controls-preview { min-height: 0; padding: 8px; margin-bottom: 8px; }
+  .controls-screen .event-card { min-height: 0; }
+}

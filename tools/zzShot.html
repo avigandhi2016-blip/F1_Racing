@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Apex Grand Prix - mobile controls check</title>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    #report { position: fixed; inset: 0; z-index: 99; overflow: auto;
+              background: #06080c; color: #eef2f6; padding: 18px;
+              font-family: Consolas, monospace; font-size: 13px; white-space: pre-wrap;
+              line-height: 1.7; }
+    .pass { color: #7cf07c; } .fail { color: #ff6b6b; }
+    /* Hidden while the controls are being poked, so taps reach them. */
+    #report.away { display: none; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <canvas id="hud"></canvas>
+  <div id="ui"></div>
+  <div class="rotate-hint"><div>Turn your phone sideways to race.</div></div>
+  <div id="report" class="away"></div>
+  <script type="module" src="./zzShot.js"></script>
+</body>
+</html>

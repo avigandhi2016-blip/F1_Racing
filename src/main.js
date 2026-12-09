@@ -39,7 +39,7 @@ import {
 } from './ui/layout.js';
 import { ProfileStore, ordinal as ordinalOf, PRIZE_COST } from './profiles.js';
 import { Championship, roundFromRace } from './championship.js';
-import { TouchControls } from './touch.js';
+import { TouchControls, TOUCH_LAYOUTS, DEFAULT_TOUCH_LAYOUT } from './touch.js';
 
 /* ============================== input ============================== */
 
@@ -182,6 +182,21 @@ class Game {
     this.input.alternate = mobile ? this.touch : null;
     if (!mobile) this.touch.hide();
     try { localStorage.setItem('apex-grand-prix.device', device); } catch { /* fine */ }
+  }
+
+  /** Which on-screen controls to race with on mobile: 'keyboard' or 'joystick'. */
+  setTouchLayout(layout) {
+    this.touch.setLayout(layout);
+    try { localStorage.setItem('apex-grand-prix.touch-layout', this.touch.layout); } catch { /* fine */ }
+  }
+
+  /** What to highlight on the controls screen: what was chosen last, or the default. */
+  suggestedTouchLayout() {
+    try {
+      const saved = localStorage.getItem('apex-grand-prix.touch-layout');
+      if (TOUCH_LAYOUTS.includes(saved)) return saved;
+    } catch { /* no storage */ }
+    return DEFAULT_TOUCH_LAYOUT;
   }
 
   /**
@@ -332,10 +347,23 @@ class Game {
           this.setDevice(await Screens.showDeviceSelect(this.suggestedDevice()));
         },
       },
+    ];
+
+    // Mobile asks one more thing before the title: which on-screen controls.
+    if (this.device === 'mobile') {
+      pages.push({
+        name: 'controls',
+        run: async () => {
+          this.setTouchLayout(await Screens.showMobileControlsSelect(this.suggestedTouchLayout()));
+        },
+      });
+    }
+
+    pages.push(
       {
         name: 'title',
         run: async () => {
-          const chosen = await Screens.showTitle(this.device);
+          const chosen = await Screens.showTitle(this.device, this.touch.layout);
           // Three of the cards are not a step forward at all: one goes back to the
           // device screen, and the others open the rankings or the awards and come
           // back here.
@@ -359,7 +387,7 @@ class Game {
           return undefined;
         },
       },
-    ];
+    );
 
     for (let i = 0; i < (ctx.mode || 0); i++) {
       pages.push({
